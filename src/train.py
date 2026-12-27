@@ -130,10 +130,10 @@ def compare_imbalance_handling(X, y, splits: Splits) -> Dict[str, Any]:
         ("Class weights", _pipeline(_xgb(scale_pos_weight=ratio))),
         ("SMOTE in folds", _pipeline(_xgb(), smote=True)),
     ):
-        p = out_of_fold(model, X, y, splits)
-        rows.append({"strategy": name, "cv_pr_auc": round(float(average_precision_score(y, p)), 4),
-                     "cv_roc_auc": round(float(roc_auc_score(y, p)), 4)})
-    best = max(rows, key=lambda r: r["cv_pr_auc"])["strategy"]
+        rows.append({"strategy": name, **fold_scores(y, out_of_fold(model, X, y, splits), splits)})
+    # Same rule as model selection: extra machinery has to win by more than one standard error.
+    top = max(rows, key=lambda r: r["cv_pr_auc"])
+    best = next(r["strategy"] for r in rows if r["cv_pr_auc"] >= top["cv_pr_auc"] - top["cv_pr_auc_se"])
     return {"rows": rows, "selected": best}
 
 
@@ -217,10 +217,10 @@ def select_model(scores: Dict[str, Dict[str, float]]) -> Tuple[str, str]:
     )
 
 
-def calibrated(model: Any, X, y, groups, method: str = "sigmoid") -> CalibratedClassifierCV:
+def calibrated(model: Any, X, y, groups, method: str = "sigmoid", n_jobs: int = 1) -> CalibratedClassifierCV:
     """One model fitted on all rows, plus a calibrator fitted on its group-aware out-of-fold scores."""
     return CalibratedClassifierCV(
-        clone(model), method=method, cv=grouped_splits(X, y, groups), ensemble=False).fit(X, y)
+        clone(model), method=method, cv=grouped_splits(X, y, groups), ensemble=False, n_jobs=n_jobs).fit(X, y)
 
 
 def calibrated_scores(fitted: CalibratedClassifierCV, oof: np.ndarray) -> np.ndarray:
@@ -334,7 +334,7 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
     comparison, test_scores = [], {}
     for name, (model, params) in models.items():
         started = time.time()
-        fitted = calibrated(model, X, y, sets)
+        fitted = calibrated(model, X, y, sets, n_jobs=JOBS)
         logger.info("Calibrated %-20s (%.0fs)", name, time.time() - started)
         p = fitted.predict_proba(X_test)[:, 1]
         cut = threshold if name == chosen else ev.best_f1_threshold(y, calibrated_scores(fitted, oof[name]))
@@ -376,7 +376,7 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
     validations = [
         validation("Matched-set cross-validation", "Development papers; each matched set stays in one fold.", y, oof_cal, sets),
         validation("Unseen journals", "Development papers; no journal appears in both training and validation folds.", y, p_journal, journal_groups),
-        validation("Later papers (test set)", f"Trained on 2012-{TEST_YEAR - 1}, tested on {TEST_YEAR}.", y_test, p_test, test_sets),
+        validation("Later papers (test set)", f"Trained on 2012 to {TEST_YEAR - 1}, tested on {TEST_YEAR}.", y_test, p_test, test_sets),
         validation("Later papers, matured labels", f"Trained only on papers up to {TEST_YEAR - 3}, whose outcomes were fully known when the {TEST_YEAR} papers were observed.", y_test, p_mature, test_sets),
         validation("No shared authors", f"Test papers with no author in the development set ({int(overlap.sum())} of {len(test)} removed).", y_test[~overlap], p_test[~overlap], test_sets[~overlap]),
         validation("External sample", "Separately sampled retractions and random, unmatched journal articles.", y_ext, p_ext, ext_groups),
@@ -394,7 +394,7 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
         prevalence = {**population, "study_rate": round(float(y.mean()), 4), "examples": [
             {"score": s, "adjusted_probability": round(float(a), 6)} for s, a in zip((10, 25, 50, 75), adjusted)]}
 
-    background = X.sample(min(150, len(X)), random_state=SEED)
+    background = X.sample(min(100, len(X)), random_state=SEED)
     explanations = shap_analysis(raw_model, X_test, background)
     chosen_row = next(r for r in comparison if r["model"] == chosen)
     categories = {"development": ev.category_table(y, oof_cal, limits), "test": ev.category_table(y_test, p_test, limits),
@@ -427,9 +427,9 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
             "study": manifest["study"], "external": manifest["external"], "selection_flow": manifest["selection_flow"],
             "retraction_watch": manifest["retraction_watch"], "built_at": manifest["built_at"], "sources": manifest["sources"],
             "splits": {
-                "development": {"n": len(y), "positives": int(y.sum()), "years": f"2012-{TEST_YEAR - 1}"},
+                "development": {"n": len(y), "positives": int(y.sum()), "years": f"2012 to {TEST_YEAR - 1}"},
                 "test": {"n": len(y_test), "positives": int(y_test.sum()), "years": str(TEST_YEAR)},
-                "external": {"n": len(y_ext), "positives": int(y_ext.sum()), "years": "2012-2018"},
+                "external": {"n": len(y_ext), "positives": int(y_ext.sum()), "years": "2012 to 2018"},
             },
             "near_duplicates_removed": {"development_vs_test": duplicates, "development_vs_external": ext_duplicates},
             "author_overlap": {"test_papers_sharing_an_author": int(overlap.sum()), "test_papers": len(test)},

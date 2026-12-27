@@ -66,6 +66,11 @@ def test_bootstrap_interval_contains_the_estimate_and_is_reproducible(toy_data):
     assert low < ev.binary_metrics(y, p, 0.5)["roc_auc"] < high
 
 
+def test_constant_scores_give_a_flat_precision_recall_curve():
+    curve = ev.curve_points(np.array([1, 0, 0, 0]), np.full(4, 0.25))["pr"]
+    assert {precision for _, precision in curve} == {0.25}
+
+
 def test_wilson_interval_known_values():
     assert ev.wilson_interval(0, 0) is None
     assert ev.wilson_interval(5, 10) == pytest.approx([0.2366, 0.7634], abs=1e-3)

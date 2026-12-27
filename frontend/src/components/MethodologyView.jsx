@@ -7,7 +7,7 @@ function Timeline() {
     <g><circle cx={x} cy="58" r="6" fill="#c0c1ff" /><text x={x} y="34" textAnchor={anchor} fill="#dfe2f1" fontSize="13" fontWeight="600">{title}</text><text x={x} y="88" textAnchor={anchor} fill="#908fa0" fontSize="12">{sub}</text></g>
   )
   return (
-    <svg viewBox="0 0 640 134" className="mt-6 h-auto w-full" role="img" aria-label="Timeline: publication, observation 24 months later, end of the prediction window at 60 months">
+    <svg viewBox="0 0 640 134" className="!mt-6 h-auto w-full" role="img" aria-label="Timeline: publication, observation 24 months later, end of the prediction window at 60 months">
       <line x1="40" x2="250" y1="58" y2="58" stroke="#3f93d6" strokeWidth="4" /><line x1="250" x2="600" y1="58" y2="58" stroke="#d9784a" strokeWidth="4" />
       {mark(40, 'Publication', 'Month 0', 'start')}{mark(250, 'Observation', 'Month 24')}{mark(600, 'Outcome known', 'Month 60', 'end')}
       <text x="145" y="122" textAnchor="middle" fill="#c7c4d7" fontSize="13">Signals are collected</text><text x="425" y="122" textAnchor="middle" fill="#c7c4d7" fontSize="13">Was it retracted in this window?</text>
@@ -18,7 +18,7 @@ function Timeline() {
 function Pipeline() {
   const steps = [['Identify', 'Find the paper by its DOI'], ['Collect', 'Fetch author, citation and journal records'], ['Measure', 'Compute 14 signals at month 24'], ['Score', 'Apply the calibrated model'], ['Explain', 'Show what moved the score']]
   return (
-    <ol className="mt-6 grid gap-x-6 gap-y-4 sm:grid-cols-5">
+    <ol className="!mt-6 grid gap-x-6 gap-y-4 sm:grid-cols-5">
       {steps.map(([name, text], i) => (
         <li key={name} className="border-t-2 border-primary/60 pt-3 text-sm"><span className="font-medium text-on-surface">{i + 1}. {name}</span><span className="mt-1 block leading-relaxed text-outline">{text}</span></li>
       ))}

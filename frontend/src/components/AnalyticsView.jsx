@@ -37,8 +37,8 @@ function Models({ m }) {
                 <th scope="row" className="text-left font-normal">
                   <button type="button" aria-pressed={r.model === focus} onClick={() => setFocus(r.model)} className="min-h-11 w-full px-2 text-left hover:text-primary">
                     <span className={r.selected ? 'font-medium' : ''}>{r.model}</span>
-                    {r.selected && <span className="ml-2 text-xs text-primary">selected</span>}
-                    {r.kind === 'baseline' && <span className="ml-2 text-xs text-outline">baseline</span>}
+                    {r.selected && <>{' '}<span className="ml-1 text-xs text-primary">selected</span></>}
+                    {r.kind === 'baseline' && <>{' '}<span className="ml-1 text-xs text-outline">baseline</span></>}
                   </button>
                 </th>
                 <td className={cell}>{num(r.roc_auc, 2)}</td><td className={cell}>{num(r.pr_auc, 2)}</td>
@@ -73,7 +73,7 @@ function Models({ m }) {
       </div>
       <div>
         <Disclosure title="Handling class imbalance" summary={m.selection.imbalance.selected}>
-          <BarList title="Cross-validated PR-AUC" note="Same XGBoost settings. SMOTE was applied inside the training folds only." format={(v) => num(v)}
+          <BarList title="Cross-validated PR-AUC" note="Same XGBoost settings. SMOTE was applied inside the training folds only. The simplest option within one standard error of the best is used." format={(v) => num(v)}
             items={m.selection.imbalance.rows.map((r) => ({ label: r.strategy, bars: [{ value: r.cv_pr_auc }] }))} />
         </Disclosure>
         <Disclosure title="Results from the previous version">
@@ -96,13 +96,13 @@ function Calibration({ m }) {
   return (
     <div className={STACK}>
       <div className={PAIR}>
-        <CalibrationChart title="Calibration on the test set" note="Points on the dotted line mean predicted and observed rates agree." series={Object.entries(cal.test).map(([name, c]) => ({ name, points: c.points }))} />
+        <CalibrationChart title="Calibration on the test set" note="Points on the dotted line mean predicted and observed rates agree." series={['Uncalibrated', 'Platt scaling'].map((name) => ({ name, points: cal.test[name].points }))} />
         <div>
           <p className="text-sm font-medium">Calibration methods compared</p>
           <p className="mt-0.5 text-sm leading-relaxed text-outline">On out-of-fold development predictions. Lower is better.</p>
           <table className="mt-4 w-full text-sm">
             <thead><tr className="border-b border-outline-variant/60 text-xs text-outline"><th scope="col" className="py-2 text-left font-medium">Method</th>{['Brier', 'Log loss', 'Calibration error'].map((h) => <th key={h} scope="col" className="pl-3 text-right font-medium">{h}</th>)}</tr></thead>
-            <tbody>{Object.entries(cal.development).map(([name, c]) => (
+            <tbody>{['Uncalibrated', 'Platt scaling', 'Isotonic'].map((name) => [name, cal.development[name]]).map(([name, c]) => (
               <tr key={name} className="border-b border-outline-variant/30"><th scope="row" className="py-2.5 text-left font-normal">{name}</th>
                 {[c.brier_score, c.log_loss, c.expected_calibration_error].map((v, i) => <td key={i} className="pl-3 text-right tabular-nums">{num(v)}</td>)}</tr>))}
             </tbody>
@@ -168,14 +168,19 @@ function Validation({ m }) {
 
 function Explainability({ m }) {
   const x = m.explainability
+  const used = x.importance.filter((f) => f.mean_abs_shap > 0)
+  const unused = x.importance.filter((f) => f.mean_abs_shap === 0).map((f) => f.label)
   const change = (v) => `${v > 0 ? '+' : ''}${num(v)}`
   return (
     <div className={STACK}>
+      <div>
       <BarList title="Global feature importance" note={`Average size of each signal’s contribution over ${x.n} test papers, in ${x.unit}. ${x.method}.`} format={(v) => num(v, 2)}
-        items={x.importance.map((f) => ({ label: f.label, bars: [{ value: f.mean_abs_shap }] }))} />
-      <ShapSummary title="SHAP summary" note="Each dot is one test paper. Its position shows how far that signal moved the score." rows={x.summary} unit={x.unit} />
+        items={used.map((f) => ({ label: f.label, bars: [{ value: f.mean_abs_shap }] }))} />
+      {unused.length > 0 && <p className="mt-5 max-w-prose text-sm leading-relaxed text-on-surface-variant">Not used by this model: {unused.join(', ')}. Tuning removed them because they added nothing beyond the other signals.</p>}
+      </div>
+      <ShapSummary title="SHAP summary" note="Each dot is one test paper. Its position shows how far that signal moved the score." rows={x.summary.filter((row) => used.some((f) => f.feature === row.feature))} unit={x.unit} />
       <Disclosure title="How each signal’s effect changes with its value" summary="Dependence plots">
-        <div className="grid gap-10 sm:grid-cols-2">{x.dependence.map((row) => <DependenceChart key={row.feature} row={row} unit={x.unit} />)}</div>
+        <div className="grid gap-10 sm:grid-cols-2">{x.dependence.filter((row) => used.some((f) => f.feature === row.feature)).map((row) => <DependenceChart key={row.feature} row={row} unit={x.unit} />)}</div>
       </Disclosure>
       <Section title="What happens without a group of signals?" intro="Change in cross-validated PR-AUC when the group is removed. Values near zero mean the others can replace it.">
         <Facts className="sm:grid-cols-3" items={m.robustness.group_ablation.map((g) => [g.removed, change(g.change)])} />

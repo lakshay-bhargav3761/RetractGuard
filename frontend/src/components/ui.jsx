@@ -89,7 +89,7 @@ export function Tabs({ tabs, active, onChange, label, idBase }) {
     refs.current[tab.id]?.focus()
   }
   return (
-    <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className="flex flex-wrap gap-x-6 border-b border-outline-variant/50">
+    <div role="tablist" aria-label={label} onKeyDown={onKeyDown} className={`flex flex-wrap border-b ${tabs.length > 3 ? 'justify-between sm:justify-start sm:gap-x-6' : 'gap-x-6'}  border-outline-variant/50`}>
       {tabs.map((tab) => {
         const selected = tab.id === active
         return (

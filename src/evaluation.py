@@ -162,4 +162,5 @@ def curve_points(y: np.ndarray, p: np.ndarray) -> Dict[str, List[List[float]]]:
     """ROC as [fpr, tpr] and PR as [recall, precision], thinned for the browser."""
     fpr, tpr, _ = roc_curve(y, p)
     precision, recall, _ = precision_recall_curve(y, p)
+    precision[-1] = precision[-2]  # scikit-learn's closing point (recall 0, precision 1) is not an observation
     return {"roc": _thin(fpr, tpr), "pr": _thin(recall[::-1], precision[::-1])}
