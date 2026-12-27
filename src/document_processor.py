@@ -1,13 +1,14 @@
 """
 RetractGuard PDF Document Processing & Metadata Verification Module
 Extracts DOI, title, authors, journal, abstract, publication year/date, and references
-from uploaded PDF research papers using PyMuPDF (fitz) and pdfplumber, with optional
+from uploaded PDF research papers using PyMuPDF, with optional
 OCR fallback for scanned PDFs, secure file validation, path traversal protection,
 and Crossref/OpenAlex verification & title-based candidate matching.
 """
 
 import os
 import re
+import time
 import uuid
 import difflib
 import logging
@@ -20,14 +21,16 @@ from werkzeug.utils import secure_filename
 from src.config import MAX_UPLOAD_BYTES, ALLOWED_UPLOAD_EXTENSIONS, UPLOADS_DIR
 from src.data_pipeline import (
     DOI_EXTRACT_PATTERN,
-    normalize_doi,
-    fetch_openalex_work,
+    build_publication_metadata,
     fetch_crossref_work,
+    fetch_openalex_work,
+    get_retraction_watch_index,
+    normalize_doi,
     search_openalex_by_title,
     search_crossref_by_title,
 )
 
-logger = logging.getLogger("RetractGuardDocumentProcessor")
+logger = logging.getLogger("retractguard.documents")
 
 
 class DocumentProcessingError(Exception):
@@ -94,7 +97,8 @@ def sanitize_and_save_upload(
         raise
     except Exception as exc:
         cleanup_temp_file(dest_path)
-        raise DocumentProcessingError(f"Failed to store uploaded PDF: {exc}", code="upload_io_error", status_code=500)
+        logger.error("Could not store an upload: %s", exc)
+        raise DocumentProcessingError("The file could not be saved. Please try again.", code="upload_io_error", status_code=500) from exc
 
     if total_size == 0:
         cleanup_temp_file(dest_path)
@@ -117,6 +121,19 @@ def cleanup_temp_file(path: Optional[str]) -> None:
             os.remove(path)
         except OSError as exc:
             logger.warning(f"Failed to clean up temporary upload {path}: {exc}")
+
+
+def remove_stale_uploads(upload_dir: str = UPLOADS_DIR, max_age_seconds: int = 3600) -> int:
+    """Delete temporary PDFs left behind by a crash. Only files this module named are touched."""
+    removed = 0
+    if not os.path.isdir(upload_dir):
+        return removed
+    for name in os.listdir(upload_dir):
+        path = os.path.join(upload_dir, name)
+        if re.match(r"^[0-9a-f]{32}_.+\.pdf$", name, re.IGNORECASE) and time.time() - os.path.getmtime(path) > max_age_seconds:
+            cleanup_temp_file(path)
+            removed += 1
+    return removed
 
 
 def _attempt_ocr_on_pages(doc: pymupdf.Document, max_pages: int = 2) -> Tuple[str, bool, Optional[str]]:
@@ -376,13 +393,16 @@ def extract_and_verify_pdf(filepath: str, original_filename: str, file_size_byte
     doc = None
     try:
         try:
-            doc = pymupdf.open(filepath)
+            # Read into memory: PyMuPDF keeps a damaged file locked on Windows, which would
+            # stop the upload from being deleted.
+            with open(filepath, "rb") as handle:
+                doc = pymupdf.open(stream=handle.read(), filetype="pdf")
         except Exception as exc:
             raise DocumentProcessingError(
-                f"PDF document could not be parsed (corrupted or malformed): {exc}",
+                "This PDF is damaged and could not be read. Try downloading it again.",
                 code="corrupted_pdf",
                 status_code=422,
-            )
+            ) from exc
 
         if doc.is_encrypted or doc.needs_pass:
             raise DocumentProcessingError(
@@ -453,33 +473,19 @@ def extract_and_verify_pdf(filepath: str, original_filename: str, file_size_byte
     candidate_matches: List[Dict[str, Any]] = []
 
     if extracted_doi:
-        oa_w, oa_err = fetch_openalex_work(extracted_doi)
-        cr_w, cr_err = fetch_crossref_work(extracted_doi)
+        oa_w, _ = fetch_openalex_work(extracted_doi)
+        cr_w, _ = fetch_crossref_work(extracted_doi)
         if oa_w or cr_w:
-            match_status = "doi_verified"
-            loc = (oa_w or {}).get("primary_location") or {}
-            src = loc.get("source") or {}
-            cr_title = ((cr_w or {}).get("title") or [None])[0]
-            cr_journal = ((cr_w or {}).get("container-title") or [None])[0]
-            oa_authors = [
-                a.get("author", {}).get("display_name", "").strip()
-                for a in ((oa_w or {}).get("authorships") or [])
-                if (a.get("author") or {}).get("display_name")
-            ]
-            cr_authors = [
-                " ".join(p for p in [a.get("given", ""), a.get("family", "")] if p).strip()
-                for a in ((cr_w or {}).get("author") or [])
-            ]
+            record = build_publication_metadata(extracted_doi, oa_w, cr_w, get_retraction_watch_index())
             verified_metadata = {
-                "doi": extracted_doi,
-                "title": (oa_w or {}).get("title") or cr_title or extracted_title,
-                "authors": oa_authors or [x for x in cr_authors if x] or extracted_authors,
-                "journal": src.get("display_name") or cr_journal,
-                "publisher": src.get("host_organization_name") or (cr_w or {}).get("publisher"),
-                "publication_year": (oa_w or {}).get("publication_year") or extracted_year,
-                "publication_date": (oa_w or {}).get("publication_date") or extracted_date,
-                "sources": [s for s, obj in (("OpenAlex", oa_w), ("Crossref", cr_w)) if obj is not None],
+                **{k: record[k] or extracted.get(k) for k in (
+                    "doi", "title", "authors", "journal", "publisher", "publication_year", "publication_date")},
+                "sources": [name for name in record["metadata_sources"] if name != "Retraction Watch"],
             }
+            # The first DOI in a PDF can belong to a cited or related paper.
+            similarity = _score_title_match(extracted_title or "", {"title": record["title"]}, None)
+            matches = not extracted_title or similarity >= 0.45
+            match_status = "doi_verified" if matches else "doi_title_mismatch"
         else:
             match_status = "doi_unverified"
     elif extracted_title:

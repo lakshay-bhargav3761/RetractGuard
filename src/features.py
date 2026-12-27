@@ -1,24 +1,47 @@
 """
-RetractGuard Feature Schema, Engineering, Completeness & Genuine Explainability Module
-Shared across offline training, evaluation, and live inference (DOI & PDF) to guarantee
-100% schema parity and version compatibility.
+Feature matrix construction, data completeness, SHAP explanations and risk categories.
+Used by training and live inference.
 """
 
 import logging
-from typing import Dict, List, Any, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 import shap
 
-from src.config import (
-    SCHEMA_VERSION,
-    FEATURE_COLUMNS,
-    FEATURE_METADATA,
-    DEFAULT_RISK_THRESHOLDS,
-)
+from src.api_client import is_missing
+from src.config import DEFAULT_RISK_THRESHOLDS, FEATURE_COLUMNS, FEATURE_METADATA, SCHEMA_VERSION
 
-logger = logging.getLogger("RetractGuardFeatures")
+logger = logging.getLogger("retractguard.features")
+
+
+def format_feature_value(name: str, value: Any) -> str:
+    """Human-readable value, shared by the UI, the explanations and the PDF report."""
+    if is_missing(value):
+        return "Unavailable"
+    number = float(value)
+    if name == "is_open_access":
+        return "Yes" if number >= 0.5 else "No"
+    if name == "citation_activity_delta":
+        return f"{int(round(number)):+d}"
+    if name == "mean_author_works":
+        return f"{number:.1f}"
+    if name == "self_citation_ratio":
+        return f"{number * 100:.1f}%"
+    if name == "journal_retraction_rate":
+        return f"{number * 100:.3f}%"
+    if name.startswith("coauthor_"):
+        return f"{number:.3f}"
+    if name == "review_turnaround_days":
+        return f"{int(round(number)):,} days"
+    return f"{int(round(number)):,}"
+
+
+def signed_log1p(values: Any) -> np.ndarray:
+    """Compress heavy-tailed counts while keeping the sign of negative changes."""
+    data = np.asarray(values, dtype=float)
+    return np.sign(data) * np.log1p(np.abs(data))
 
 
 def build_feature_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
@@ -32,7 +55,7 @@ def build_feature_dataframe(records: List[Dict[str, Any]]) -> pd.DataFrame:
         row = {}
         for col in FEATURE_COLUMNS:
             val = rec.get(col)
-            if val is None or (isinstance(val, float) and np.isnan(val)):
+            if is_missing(val):
                 row[col] = np.nan
             else:
                 try:
@@ -51,7 +74,7 @@ def compute_data_completeness(raw_features: Dict[str, Any]) -> Dict[str, Any]:
 
     for col in FEATURE_COLUMNS:
         val = raw_features.get(col)
-        if val is not None and not (isinstance(val, float) and np.isnan(val)):
+        if not is_missing(val):
             available += 1
         else:
             meta = FEATURE_METADATA.get(col, {})
@@ -78,247 +101,126 @@ def compute_data_completeness(raw_features: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _fmt_item(
-    key: str,
-    value: Any,
-    provenance: Dict[str, Any],
-    unit_suffix: str = "",
-    fmt_fn: Optional[Any] = None,
-) -> Dict[str, Any]:
-    meta = FEATURE_METADATA.get(key, {})
-    prov = provenance.get(key, {})
-    is_missing = value is None or (isinstance(value, float) and np.isnan(value))
-    if is_missing:
-        display_val = "Unavailable"
-        status = "unavailable"
-    else:
-        display_val = fmt_fn(value) if fmt_fn else f"{value}{unit_suffix}"
-        status = prov.get("status", "retrieved")
-
-    return {
-        "key": key,
-        "label": meta.get("label", key),
-        "value": None if is_missing else value,
-        "display_value": display_val,
-        "status": status,
-        "source": prov.get("source") or meta.get("source_name", "Unavailable"),
-        "calculation": meta.get("calculation", ""),
-        "note": prov.get("note"),
-    }
+def _signal_items(names: List[str], raw: Dict[str, Any], provenance: Dict[str, Any]) -> List[Dict[str, Any]]:
+    items = []
+    for name in names:
+        meta, prov = FEATURE_METADATA[name], provenance.get(name, {})
+        items.append({
+            "key": name,
+            "label": meta["label"],
+            "description": meta["plain_language"],
+            "calculation": meta["calculation"],
+            "measured_at": meta["measured_at"],
+            "value": None if is_missing(raw.get(name)) else raw[name],
+            "display_value": format_feature_value(name, raw.get(name)),
+            "status": "unavailable" if is_missing(raw.get(name)) else prov.get("status", "retrieved"),
+            "source": prov.get("source") or meta["source_name"],
+            "note": prov.get("note"),
+        })
+    return items
 
 
 def group_signal_details(assembled: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Organize retrieved and calculated signals into three clean expandable sections:
-    Author Signals, Citation Network, and Journal & Publication Metadata.
-    """
-    meta = assembled.get("metadata", {})
-    raw = assembled.get("raw_features", {})
-    prov = assembled.get("provenance", {})
-    details = assembled.get("details", {})
+    """The 14 signals in three sections, with supporting context for each."""
+    meta, raw = assembled.get("metadata", {}), assembled.get("raw_features", {})
+    prov, details = assembled.get("provenance", {}), assembled.get("details", {})
+    cites, authors = details.get("citation_activity", {}), details.get("author_history", {})
+    journal, review = details.get("journal_baseline", {}), details.get("peer_review", {})
 
-    cite_detail = details.get("citation_activity", {})
-    author_detail = details.get("author_history", {})
-    journal_detail = details.get("journal_baseline", {})
-    review_detail = details.get("peer_review", {})
-    self_detail = details.get("self_citations", {})
-
-    prior_ret = raw.get("prior_author_retractions")
-    author_flag = "Prior Retraction Recorded" if (prior_ret is not None and prior_ret > 0) else (
-        "No Prior Retractions Found" if prior_ret == 0 else "History Unavailable"
-    )
-
-    trend = cite_detail.get("citation_activity_trend", "unavailable")
-    turnaround = raw.get("review_turnaround_days")
+    def names(group: str) -> List[str]:
+        return [c for c in FEATURE_COLUMNS if FEATURE_METADATA[c]["group"] == group]
 
     return {
         "author_signals": {
-            "summary_status": author_flag,
-            "summary_tone": "danger" if (prior_ret and prior_ret > 0) else ("success" if prior_ret == 0 else "neutral"),
-            "resolved_author_ids_count": len(author_detail.get("resolved_author_ids") or []),
-            "authors_queried": author_detail.get("authors_queried", 0),
-            "authors_truncated": bool(author_detail.get("authors_truncated", False)),
-            "items": [
-                _fmt_item("author_count", raw.get("author_count"), prov, fmt_fn=lambda v: f"{int(v)}"),
-                _fmt_item("max_author_works", raw.get("max_author_works"), prov, fmt_fn=lambda v: f"{int(v):,}"),
-                _fmt_item("mean_author_works", raw.get("mean_author_works"), prov, fmt_fn=lambda v: f"{float(v):.1f}"),
-                _fmt_item("prior_author_retractions", raw.get("prior_author_retractions"), prov, fmt_fn=lambda v: f"{int(v)}"),
-            ],
+            "authors_queried": authors.get("authors_queried", 0),
+            "authors_truncated": bool(authors.get("authors_truncated")),
+            "items": _signal_items(names("Author Signals"), raw, prov),
         },
         "citation_network": {
-            "summary_status": f"Activity: {trend.capitalize()}" if trend != "unavailable" else "Citation History Unavailable",
-            "summary_tone": "warning" if (raw.get("self_citation_ratio") is not None and raw["self_citation_ratio"] >= 0.25) else (
-                "neutral" if trend == "unavailable" else "info"
-            ),
-            "citation_activity_trend": trend,
-            "observation_windows": {
-                "retrieval_date": cite_detail.get("retrieval_date"),
-                "latest_window": cite_detail.get("latest_window"),
-                "preceding_window": cite_detail.get("preceding_window"),
-                "deduplicated_records_checked": cite_detail.get("deduplicated_records_checked", 0),
-                "truncated_at_limit": bool(cite_detail.get("truncated_at_limit", False)),
-                "api_reported_24m_total": cite_detail.get("api_reported_24m_total"),
-            },
-            "refs_checked": self_detail.get("refs_checked", 0),
-            "items": [
-                _fmt_item("cited_by_count", raw.get("cited_by_count"), prov, fmt_fn=lambda v: f"{int(v):,}"),
-                _fmt_item("recent_citations_12m", raw.get("recent_citations_12m"), prov, fmt_fn=lambda v: f"{int(v):,}"),
-                _fmt_item("prior_citations_12m", raw.get("prior_citations_12m"), prov, fmt_fn=lambda v: f"{int(v):,}"),
-                _fmt_item(
-                    "citation_activity_delta",
-                    raw.get("citation_activity_delta"),
-                    prov,
-                    fmt_fn=lambda v: f"{int(v):+d} ({trend})",
-                ),
-                _fmt_item(
-                    "self_citation_ratio",
-                    raw.get("self_citation_ratio"),
-                    prov,
-                    fmt_fn=lambda v: f"{float(v) * 100:.1f}%",
-                ),
-                _fmt_item(
-                    "coauthor_degree_centrality",
-                    raw.get("coauthor_degree_centrality"),
-                    prov,
-                    fmt_fn=lambda v: f"{float(v):.4f}",
-                ),
-                _fmt_item(
-                    "coauthor_clustering_coeff",
-                    raw.get("coauthor_clustering_coeff"),
-                    prov,
-                    fmt_fn=lambda v: f"{float(v):.4f}",
-                ),
-            ],
+            "citation_activity_trend": cites.get("citation_activity_trend", "unavailable"),
+            "observation_date": cites.get("observation_date"),
+            "latest_window": cites.get("latest_window"),
+            "preceding_window": cites.get("preceding_window"),
+            "items": _signal_items(names("Citation Network"), raw, prov),
         },
         "journal_metadata": {
-            "summary_status": (
-                f"{int(turnaround)}d Turnaround" if turnaround is not None else "Turnaround Unavailable"
-            ),
-            "summary_tone": "warning" if (turnaround is not None and turnaround < 14) else "neutral",
-            "journal_name": meta.get("journal") or "Unavailable",
-            "publisher": meta.get("publisher") or "Unavailable",
-            "publication_year": meta.get("publication_year") or "Unavailable",
-            "publication_date": meta.get("publication_date") or "Unavailable",
-            "received_date": review_detail.get("received_date") or "Unavailable",
-            "accepted_date": review_detail.get("accepted_date") or "Unavailable",
-            "prior_journal_retractions": journal_detail.get("prior_journal_retractions"),
-            "prior_journal_works": journal_detail.get("prior_journal_works"),
-            "items": [
-                _fmt_item(
-                    "journal_retraction_rate",
-                    raw.get("journal_retraction_rate"),
-                    prov,
-                    fmt_fn=lambda v: f"{float(v) * 100:.3f}%",
-                ),
-                _fmt_item(
-                    "review_turnaround_days",
-                    raw.get("review_turnaround_days"),
-                    prov,
-                    fmt_fn=lambda v: f"{int(v)} days",
-                ),
-                _fmt_item(
-                    "is_open_access",
-                    raw.get("is_open_access"),
-                    prov,
-                    fmt_fn=lambda v: "Open Access" if float(v) >= 0.5 else "Closed / Subscription",
-                ),
-            ],
+            "journal_name": meta.get("journal"),
+            "publisher": meta.get("publisher"),
+            "received_date": review.get("received_date"),
+            "accepted_date": review.get("accepted_date"),
+            "prior_journal_retractions": journal.get("prior_journal_retractions"),
+            "prior_journal_works": journal.get("prior_journal_works"),
+            "items": _signal_items(names("Journal & Publication Metadata"), raw, prov),
         },
     }
 
 
-def _unwrap_pipeline_and_estimator(model: Any) -> Tuple[Optional[Any], Any]:
+# ---------------------------------------------------------------------------
+# SHAP
+# ---------------------------------------------------------------------------
+
+TREE_MODELS = ("XGB", "LGBM", "RandomForest", "DecisionTree", "GradientBoosting", "ExtraTrees")
+
+
+def _split_pipeline(model: Any) -> Tuple[List[Any], Any]:
+    """Transformers applied at prediction time, and the final classifier. Samplers are skipped."""
+    if hasattr(model, "steps"):
+        return [s for _, s in model.steps[:-1] if hasattr(s, "transform")], model.steps[-1][1]
+    return [], model
+
+
+def _transform(steps: List[Any], X: pd.DataFrame) -> np.ndarray:
+    data: Any = X
+    for step in steps:
+        data = step.transform(data)
+    return np.asarray(data, dtype=float)
+
+
+def _positive_class(values: Any, base: Any) -> Tuple[np.ndarray, float]:
+    """Normalise SHAP's per-model output shapes to (rows, features) for the positive class."""
+    values, base = np.asarray(values, dtype=float), np.asarray(base, dtype=float)
+    if values.ndim == 3:
+        values = values[:, :, 1]
+    return values, float(base.reshape(-1)[-1])
+
+
+def compute_shap_matrix(
+    model: Any, X: pd.DataFrame, background: Optional[pd.DataFrame] = None
+) -> Dict[str, Any]:
     """
-    Extract preprocessing steps and underlying classifier from sklearn/imblearn pipelines
-    or CalibratedClassifierCV wrappers.
+    SHAP values for each row of ``X`` in original feature order.
+
+    Trees use TreeExplainer and linear models LinearExplainer. Ensembles are explained as a
+    whole with a permutation explainer: averaging the members' SHAP values would mix
+    log-odds with probabilities.
     """
-    target = model
-    # If CalibratedClassifierCV, inspect the first calibrated estimator
-    if hasattr(target, "calibrated_classifiers_") and target.calibrated_classifiers_:
-        cal = target.calibrated_classifiers_[0]
-        target = getattr(cal, "estimator", getattr(cal, "base_estimator", target))
-
-    if hasattr(target, "named_steps"):
-        steps = list(target.named_steps.items())
-        clf = steps[-1][1]
-        preprocessors = [s for _, s in steps[:-1] if hasattr(s, "transform")]
-        return preprocessors, clf
-
-    return [], target
-
-
-def _apply_preprocessors(preprocessors: List[Any], X_df: pd.DataFrame) -> np.ndarray:
-    arr = X_df.values.astype(float)
-    for step in preprocessors:
-        arr = step.transform(arr)
-    return arr
-
-
-def _single_estimator_shap(
-    estimator: Any,
-    X_df: pd.DataFrame,
-    background_df: Optional[pd.DataFrame] = None,
-) -> Tuple[np.ndarray, str]:
-    """Compute genuine SHAP values for a single pipeline or estimator."""
-    preprocessors, clf = _unwrap_pipeline_and_estimator(estimator)
-    X_proc = _apply_preprocessors(preprocessors, X_df)
-    cls_name = type(clf).__name__
-
-    # Tree-based models (XGBClassifier, RandomForestClassifier, DecisionTreeClassifier, GradientBoosting)
-    if any(k in cls_name for k in ("XGB", "RandomForest", "DecisionTree", "GradientBoosting")):
+    steps, clf = _split_pipeline(model)
+    kind = type(clf).__name__
+    if any(k in kind for k in TREE_MODELS):
         explainer = shap.TreeExplainer(clf)
-        shap_vals = explainer.shap_values(X_proc)
-        if isinstance(shap_vals, list):
-            # Binary classifier returning [class0, class1]
-            vals = np.asarray(shap_vals[1])[0]
-        else:
-            arr = np.asarray(shap_vals)
-            if arr.ndim == 3:
-                vals = arr[0, :, 1]
-            else:
-                vals = arr[0]
-        return vals.astype(float), f"SHAP TreeExplainer ({cls_name})"
-
-    # Linear models (LogisticRegression)
+        values, base = _positive_class(explainer.shap_values(_transform(steps, X)), explainer.expected_value)
+        unit = "log-odds" if any(k in kind for k in ("XGB", "LGBM")) else "probability"
+        return {"values": values, "base_value": base, "unit": unit, "method": f"SHAP TreeExplainer ({kind})"}
+    if background is None or len(background) == 0:
+        raise ValueError(f"Explaining {kind} requires a background sample")
     if hasattr(clf, "coef_"):
-        if background_df is not None and len(background_df) > 0:
-            bg_proc = _apply_preprocessors(preprocessors, background_df)
-        else:
-            bg_proc = np.zeros_like(X_proc)
-        explainer = shap.LinearExplainer(clf, bg_proc)
-        shap_vals = explainer.shap_values(X_proc)
-        vals = np.asarray(shap_vals)[0]
-        return vals.astype(float), f"SHAP LinearExplainer ({cls_name})"
+        explainer = shap.LinearExplainer(clf, _transform(steps, background))
+        values, base = _positive_class(explainer.shap_values(_transform(steps, X)), explainer.expected_value)
+        return {"values": values, "base_value": base, "unit": "log-odds", "method": f"SHAP LinearExplainer ({kind})"}
 
-    # Ensemble VotingClassifier / StackingClassifier: decompose across base estimators
-    if hasattr(clf, "estimators_"):
-        sub_vals = []
-        weights = getattr(clf, "weights", None) or [1.0] * len(clf.estimators_)
-        for sub_est, w in zip(clf.estimators_, weights):
-            v, _ = _single_estimator_shap(sub_est, X_df, background_df=background_df)
-            sub_vals.append(v * float(w))
-        avg_vals = np.sum(sub_vals, axis=0) / float(sum(weights))
-        return avg_vals.astype(float), f"SHAP Ensemble Decomposition ({cls_name})"
+    def predict(array: np.ndarray) -> np.ndarray:
+        p = model.predict_proba(pd.DataFrame(array, columns=FEATURE_COLUMNS))[:, 1]
+        p = np.clip(p, 1e-6, 1 - 1e-6)
+        return np.log(p / (1 - p))
 
-    raise RuntimeError(f"Unsupported model type for SHAP explainability: {cls_name}")
-
-
-def _format_feature_value_short(col: str, val: Optional[float]) -> str:
-    if val is None or (isinstance(val, float) and np.isnan(val)):
-        return "Unavailable"
-    if col in ("author_count", "max_author_works", "prior_author_retractions", "cited_by_count", "recent_citations_12m", "prior_citations_12m", "review_turnaround_days"):
-        return f"{int(round(val)):,}"
-    if col == "citation_activity_delta":
-        return f"{int(round(val)):+d}"
-    if col == "mean_author_works":
-        return f"{val:.1f}"
-    if col == "self_citation_ratio":
-        return f"{val * 100:.1f}%"
-    if col == "journal_retraction_rate":
-        return f"{val * 100:.3f}%"
-    if col == "is_open_access":
-        return "Open Access" if val >= 0.5 else "Closed Access"
-    return f"{val:.4f}"
+    # Missing values are filled as the pipelines would, so the masker works on complete data.
+    medians = background.median().fillna(0.0)
+    explainer = shap.PermutationExplainer(predict, background.fillna(medians).to_numpy()[:40], seed=42)
+    result = explainer(X.fillna(medians).to_numpy(), silent=True)
+    return {
+        "values": np.asarray(result.values, dtype=float), "base_value": float(np.ravel(result.base_values)[0]),
+        "unit": "log-odds", "method": f"SHAP PermutationExplainer ({kind})",
+    }
 
 
 def compute_model_explanations(
@@ -327,96 +229,81 @@ def compute_model_explanations(
     raw_features: Dict[str, Any],
     provenance: Dict[str, Any],
     background_df: Optional[pd.DataFrame] = None,
-    top_k: int = 8,
+    top_k: int = 6,
 ) -> Dict[str, Any]:
-    """
-    Generate genuine model-specific explanations (no hardcoded weights or fabricated values).
-    Every explanation reports actual feature value, direction, contribution, availability status,
-    and plain-language non-causal interpretation.
-    """
-    shap_vector, method_name = _single_estimator_shap(model, feature_df, background_df=background_df)
-    total_abs = float(np.sum(np.abs(shap_vector))) or 1e-9
+    """Signed contributions for one paper, with availability and plain-language text."""
+    result = compute_shap_matrix(model, feature_df, background_df)
+    vector = result["values"][0]
+    total = float(np.abs(vector).sum()) or 1.0
 
-    items: List[Dict[str, Any]] = []
-    for idx, col in enumerate(FEATURE_COLUMNS):
-        contrib = float(shap_vector[idx])
-        meta = FEATURE_METADATA.get(col, {})
-        prov = provenance.get(col, {})
-        raw_val = raw_features.get(col)
-        is_missing = raw_val is None or (isinstance(raw_val, float) and np.isnan(raw_val))
-        avail_status = "unavailable" if is_missing else prov.get("status", "retrieved")
-        formatted_val = _format_feature_value_short(col, None if is_missing else float(raw_val))
-
-        if abs(contrib) < 1e-4:
-            direction = "neutral"
-            dir_phrase = "had negligible effect on"
-        elif contrib > 0:
-            direction = "increases_risk"
-            dir_phrase = "is associated with higher predicted retraction risk in"
+    factors: List[Dict[str, Any]] = []
+    for name, contribution in zip(FEATURE_COLUMNS, vector):
+        meta, value = FEATURE_METADATA[name], raw_features.get(name)
+        missing, share = is_missing(value), abs(contribution) / total
+        if share < 0.005:
+            direction, effect = "neutral", "had almost no effect on the score"
+        elif contribution > 0:
+            direction, effect = "increases_risk", "raised the score"
         else:
-            direction = "decreases_risk"
-            dir_phrase = "is associated with lower predicted retraction risk in"
-
-        if is_missing:
-            simple_text = (
-                f"{meta.get('label', col)} was unavailable from upstream sources; "
-                f"median imputation was applied and {dir_phrase} the model's score."
-            )
-        else:
-            simple_text = (
-                f"Observed value ({formatted_val}) {dir_phrase} the trained model "
-                f"(non-causal statistical association)."
-            )
-
-        items.append({
-            "feature": col,
-            "label": meta.get("label", col),
-            "group": meta.get("group", "Other"),
-            "value": None if is_missing else float(raw_val),
-            "formatted_value": formatted_val,
-            "availability_status": avail_status,
-            "source": prov.get("source") or meta.get("source_name", "Unavailable"),
-            "contribution": round(contrib, 4),
-            "abs_contribution": round(abs(contrib), 4),
-            "relative_share_pct": round(100.0 * abs(contrib) / total_abs, 1),
-            "direction": direction,
-            "explanation": simple_text,
+            direction, effect = "decreases_risk", "lowered the score"
+        shown = format_feature_value(name, value)
+        text = (
+            f"This signal was unavailable, so the model used a typical value, which {effect}."
+            if missing else f"{meta['plain_language'].rstrip('.')}: {shown}. This {effect}."
+        )
+        factors.append({
+            "feature": name, "label": meta["label"], "group": meta["group"],
+            "value": None if missing else float(value), "formatted_value": shown,
+            "availability_status": "unavailable" if missing else provenance.get(name, {}).get("status", "retrieved"),
+            "source": provenance.get(name, {}).get("source") or meta["source_name"],
+            "contribution": round(float(contribution), 4), "abs_contribution": round(abs(float(contribution)), 4),
+            "relative_share_pct": round(100 * share, 1), "direction": direction, "explanation": text,
         })
-
-    items.sort(key=lambda x: x["abs_contribution"], reverse=True)
+    factors.sort(key=lambda f: f["abs_contribution"], reverse=True)
     return {
-        "method": method_name,
-        "unit": "log-odds SHAP contribution",
+        "method": result["method"],
+        "unit": result["unit"],
+        "base_value": round(result["base_value"], 4),
         "schema_version": SCHEMA_VERSION,
-        "factors": items[:top_k],
-        "all_factors": items,
+        "factors": factors[:top_k],
+        "all_factors": factors,
+        "summary": _summarise(factors),
+        "caveat": (
+            "Contributions describe how the model used each signal. They do not show that a signal caused "
+            "a retraction, and they are not evidence of misconduct."
+        ),
     }
 
 
-def classify_risk_score(
-    risk_score: float,
-    thresholds: Optional[Dict[str, float]] = None,
-) -> Dict[str, Any]:
-    """Classify a 0-100 calibrated risk score using documented operating thresholds."""
-    t = thresholds or DEFAULT_RISK_THRESHOLDS
-    high_min = float(t.get("high_min", 60.0))
-    mod_max = float(t.get("moderate_max", 59.9))
-    low_max = float(t.get("low_max", 29.9))
+def _summarise(factors: List[Dict[str, Any]]) -> str:
+    def top(direction: str) -> List[str]:
+        return [f["label"].lower() for f in factors if f["direction"] == direction][:2]
 
-    if risk_score >= high_min:
-        return {
-            "risk_level": "High",
-            "tone": "danger",
-            "guidance": "Elevated statistical risk profile; manual editorial verification recommended. Not proof of misconduct.",
-        }
-    if risk_score > low_max:
-        return {
-            "risk_level": "Moderate",
-            "tone": "warning",
-            "guidance": "Moderate statistical risk indicators present; review individual feature sources and missingness. Not proof of misconduct.",
-        }
-    return {
-        "risk_level": "Low",
-        "tone": "success",
-        "guidance": "Lower statistical risk profile relative to training cohort; still subject to data completeness and model limitations.",
-    }
+    raised, lowered = top("increases_risk"), top("decreases_risk")
+    parts = []
+    if raised:
+        parts.append(f"Raised most by {' and '.join(raised)}")
+    if lowered:
+        parts.append(f"{'lowered' if parts else 'Lowered'} most by {' and '.join(lowered)}")
+    missing = sum(f["availability_status"] == "unavailable" for f in factors)
+    text = ("; ".join(parts) + ".") if parts else "No signal moved the score noticeably."
+    if missing:
+        text += f" {missing} of {len(factors)} signals {'was' if missing == 1 else 'were'} unavailable."
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Risk categories
+# ---------------------------------------------------------------------------
+
+def classify_risk_score(risk_score: float, thresholds: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+    """Map a 0-100 score to a category using the boundaries stored with the model."""
+    limits = thresholds or DEFAULT_RISK_THRESHOLDS
+    if risk_score >= limits["high_min"]:
+        return {"risk_level": "High", "tone": "high",
+                "guidance": "The signals resemble those of papers in the study that were later retracted. Check the paper and its sources by hand."}
+    if risk_score >= limits["moderate_min"]:
+        return {"risk_level": "Moderate", "tone": "moderate",
+                "guidance": "Some signals resemble those of papers that were later retracted. Review the contributions below."}
+    return {"risk_level": "Low", "tone": "low",
+            "guidance": "The signals resemble those of papers that were not retracted. This does not certify the paper."}

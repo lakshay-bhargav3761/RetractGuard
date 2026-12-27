@@ -1,836 +1,470 @@
 """
-RetractGuard Training, Calibration, Validation & Evaluation Pipeline
-Strictly leakage-free training over genuine Retraction Watch + matched OpenAlex/Crossref data:
-- Stratified hold-out test split (untouched until final evaluation)
-- Temporal validation split (earlier years -> later years)
-- Group-aware cross-validation (StratifiedGroupKFold by Journal)
-- SMOTE (inside training folds only) vs. class-weighted alternatives comparison
-- Logistic Regression (Unregularized, L1 Lasso, L2 Ridge), Decision Tree (Unpruned & Pruned),
-  Random Forest, XGBoost (Default & RandomizedSearchCV PR-AUC Tuned),
-  Soft VotingClassifier, and StackingClassifier
-- Out-of-fold probability calibration (CalibratedClassifierCV) & threshold validation
-- Publication-grade EDA & evaluation figures in reports/figures/
-- Versioned model bundle & honest evaluation JSON in models/
+Training, model selection, calibration and evaluation.
+
+    python -m src.train
+
+Design
+------
+* Test set: every paper published in TEST_YEAR. It is scored once, after all choices are made.
+* Development set: earlier papers, with 5-fold CV that keeps each matched set together.
+* Selection: the simplest model whose CV PR-AUC is within one standard error of the best.
+* Calibration, the decision threshold and the category boundaries use out-of-fold
+  development predictions only.
 """
 
-import os
+import importlib.metadata
 import json
 import logging
+import os
+import time
 from datetime import datetime, timezone
-from typing import Dict, Any, List, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 import joblib
 import numpy as np
 import pandas as pd
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import seaborn as sns
-
-from sklearn.model_selection import (
-    train_test_split,
-    StratifiedKFold,
-    StratifiedGroupKFold,
-    RandomizedSearchCV,
-    cross_val_predict,
-)
-from sklearn.preprocessing import StandardScaler
-from sklearn.impute import SimpleImputer
-from sklearn.pipeline import Pipeline as SkPipeline
-from sklearn.linear_model import LogisticRegression
-from sklearn.tree import DecisionTreeClassifier
-from sklearn.ensemble import RandomForestClassifier, VotingClassifier, StackingClassifier
-from sklearn.calibration import CalibratedClassifierCV, calibration_curve
-from sklearn.metrics import (
-    precision_score,
-    recall_score,
-    f1_score,
-    roc_auc_score,
-    average_precision_score,
-    brier_score_loss,
-    confusion_matrix,
-    precision_recall_curve,
-    roc_curve,
-)
 import xgboost as xgb
-import shap
 from imblearn.over_sampling import SMOTE
 from imblearn.pipeline import Pipeline as ImbPipeline
+from lightgbm import LGBMClassifier
+from sklearn.base import clone
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.dummy import DummyClassifier
+from sklearn.ensemble import RandomForestClassifier, StackingClassifier, VotingClassifier
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score, roc_auc_score
+from sklearn.model_selection import GridSearchCV, RandomizedSearchCV, StratifiedGroupKFold
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import FunctionTransformer, StandardScaler
+from sklearn.tree import DecisionTreeClassifier
 
+from src import evaluation as ev
 from src.config import (
-    SCHEMA_VERSION,
-    APP_VERSION,
-    FEATURE_COLUMNS,
-    FEATURE_METADATA,
-    DEFAULT_RISK_THRESHOLDS,
-    CORPUS_RAW_PATH,
-    PROCESSED_FEATURES_PATH,
-    MODEL_ARTIFACT_PATH,
-    METRICS_JSON_PATH,
-    FIGURES_DIR,
+    DATASET_MANIFEST_PATH, EXTERNAL_FEATURES_PATH, FEATURE_COLUMNS, FEATURE_METADATA, METRICS_JSON_PATH,
+    MODEL_ARTIFACT_PATH, MODELS_DIR, PROCESSED_FEATURES_PATH, SCHEMA_VERSION,
 )
+from src.features import compute_shap_matrix, signed_log1p
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-logger = logging.getLogger("RetractGuardTrainer")
+logger = logging.getLogger("retractguard.train")
 
-os.makedirs(FIGURES_DIR, exist_ok=True)
-os.makedirs(os.path.dirname(MODEL_ARTIFACT_PATH), exist_ok=True)
+SEED = 42
+TEST_YEAR = 2018
+FOLDS = 5
+JOBS = min(4, os.cpu_count() or 1)
+Splits = List[Tuple[np.ndarray, np.ndarray]]
 
-# Clean Obsidian-compatible publication chart theme
-plt.rcParams.update({
-    "figure.facecolor": "#131722",
-    "axes.facecolor": "#171b26",
-    "axes.edgecolor": "#313540",
-    "axes.labelcolor": "#dfe2f1",
-    "axes.titlecolor": "#dfe2f1",
-    "xtick.color": "#c7c4d7",
-    "ytick.color": "#c7c4d7",
-    "text.color": "#dfe2f1",
-    "grid.color": "#262a35",
-    "grid.linestyle": "--",
-    "grid.alpha": 0.8,
-    "legend.facecolor": "#1c1f2a",
-    "legend.edgecolor": "#464554",
-    "font.family": "sans-serif",
-    "font.sans-serif": ["DejaVu Sans", "Arial", "Helvetica"],
-})
+# From simplest to most complex; ties within one standard error go to the earlier entry.
+COMPLEXITY_ORDER = [
+    "Logistic Regression", "Decision Tree", "Random Forest", "XGBoost", "LightGBM", "Voting Ensemble", "Stacking Ensemble",
+]
+HISTORY_PATH = os.path.join(MODELS_DIR, "history", "v3_metrics.json")
 
 
-def _clean_reason_series(corpus_df: pd.DataFrame) -> pd.Series:
-    if "Reason" not in corpus_df.columns:
-        return pd.Series(dtype=str)
-    s = (
-        corpus_df[corpus_df["is_retracted"] == 1]["Reason"]
-        .dropna()
-        .astype(str)
-        .str.split(";")
-        .explode()
-        .str.strip()
-        .str.lstrip("+")
-        .str.strip()
-    )
-    return s[s.str.len() > 2]
+# ---------------------------------------------------------------------------
+# Data
+# ---------------------------------------------------------------------------
+
+def load_dataset(path: str) -> pd.DataFrame:
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"{path} not found. Run `python -m src.dataset_builder` first.")
+    df = pd.read_csv(path)
+    if df["doi"].duplicated().any():
+        raise ValueError(f"{path} contains duplicate DOIs")
+    df[FEATURE_COLUMNS] = df[FEATURE_COLUMNS].astype(float)
+    return df
 
 
-def generate_eda_figures(df: pd.DataFrame, corpus_df: pd.DataFrame) -> Dict[str, Any]:
-    """Generate genuine EDA plots directly from the processed real dataset."""
-    palette = ["#4edea3", "#ffb4ab"]
+def near_duplicate_pairs(left: pd.DataFrame, right: pd.DataFrame, threshold: float = 0.85) -> List[Dict[str, Any]]:
+    """Cross-split title pairs with character n-gram cosine similarity above the threshold."""
+    clean = lambda s: s.fillna("").str.replace(r"^\s*retracted( article)?\s*:?\s*", "", case=False, regex=True)  # noqa: E731
+    a, b = clean(left["title"]), clean(right["title"])
+    vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(3, 5), min_df=1).fit(pd.concat([a, b]))
+    sims = (vec.transform(a) @ vec.transform(b).T).tocoo()
+    return [
+        {"left": left["doi"].iloc[i], "right": right["doi"].iloc[j], "similarity": round(float(v), 3)}
+        for i, j, v in zip(sims.row, sims.col, sims.data) if v >= threshold
+    ]
 
-    # 1. Class Distribution
-    counts = df["is_retracted"].value_counts().sort_index()
-    fig, ax = plt.subplots(figsize=(7.5, 4.6), dpi=220)
-    bars = ax.bar(
-        ["Non-Retracted (Matched Controls)", "Retracted (Retraction Watch)"],
-        [counts.get(0, 0), counts.get(1, 0)],
-        color=palette,
-        width=0.45,
-        edgecolor="#464554",
-    )
-    ax.set_title("RetractGuard Corpus Class Distribution", fontsize=12, fontweight="bold", pad=12)
-    ax.set_ylabel("Publication Count")
-    for bar in bars:
-        h = bar.get_height()
-        ax.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            h + max(1, len(df) * 0.015),
-            f"{int(h)} ({h / max(1, len(df)) * 100:.1f}%)",
-            ha="center",
-            va="bottom",
-            fontsize=9.5,
-            fontweight="bold",
-        )
-    ax.set_ylim(0, max(counts.values) * 1.18)
-    ax.grid(axis="y", alpha=0.5)
-    fig.savefig(os.path.join(FIGURES_DIR, "class_distribution.png"), bbox_inches="tight")
-    plt.close(fig)
 
-    # 2. Retraction Reasons Barchart
-    reasons = _clean_reason_series(corpus_df)
-    if len(reasons) > 0:
-        top_reasons = reasons.value_counts().head(10)
-        fig, ax = plt.subplots(figsize=(9, 5), dpi=220)
-        bars = ax.barh(top_reasons.index[::-1], top_reasons.values[::-1], color="#8083ff", edgecolor="#464554")
-        ax.set_title("Top Retraction Watch Reason Categories in Corpus", fontsize=12, fontweight="bold", pad=12)
-        ax.set_xlabel("Occurrences in Retracted Sample")
-        for bar in bars:
-            w = bar.get_width()
-            ax.text(w + 0.3, bar.get_y() + bar.get_height() / 2.0, f"{int(w)}", va="center", fontsize=8.5)
-        ax.grid(axis="x", alpha=0.5)
-        fig.savefig(os.path.join(FIGURES_DIR, "retraction_reasons_barchart.png"), bbox_inches="tight")
-        plt.close(fig)
+def author_set(df: pd.DataFrame) -> set:
+    return {a for ids in df["author_ids"].dropna() for a in str(ids).split("|") if a}
 
-    # 3. Retractions by Publication Year
-    if "PublicationYear" in df.columns:
-        ret_yr = df[df["is_retracted"] == 1]["PublicationYear"].dropna().astype(int).value_counts().sort_index()
-        ctrl_yr = df[df["is_retracted"] == 0]["PublicationYear"].dropna().astype(int).value_counts().sort_index()
-        years = sorted(set(ret_yr.index).union(set(ctrl_yr.index)))
-        fig, ax = plt.subplots(figsize=(8.5, 4.6), dpi=220)
-        x = np.arange(len(years))
-        w = 0.36
-        ax.bar(x - w / 2, [ctrl_yr.get(y, 0) for y in years], width=w, color="#4edea3", label="Matched Controls (0)")
-        ax.bar(x + w / 2, [ret_yr.get(y, 0) for y in years], width=w, color="#ffb4ab", label="Retracted (1)")
-        ax.set_xticks(x)
-        ax.set_xticklabels([str(y) for y in years])
-        ax.set_title("Matched Corpus Distribution by Publication Year", fontsize=12, fontweight="bold", pad=12)
-        ax.set_xlabel("Publication Year")
-        ax.set_ylabel("Paper Count")
-        ax.legend()
-        ax.grid(axis="y", alpha=0.5)
-        fig.savefig(os.path.join(FIGURES_DIR, "retractions_by_year.png"), bbox_inches="tight")
-        plt.close(fig)
 
-    # 4. Missing-Value Analysis across Real Retrieved Features
-    miss_pct = (df[FEATURE_COLUMNS].isna().mean() * 100.0).sort_values(ascending=True)
-    fig, ax = plt.subplots(figsize=(9, 5.2), dpi=220)
-    labels = [FEATURE_METADATA[c]["label"] for c in miss_pct.index]
-    bar_colors = ["#ffb4ab" if v > 30 else ("#f59e0b" if v > 5 else "#4edea3") for v in miss_pct.values]
-    bars = ax.barh(labels, miss_pct.values, color=bar_colors, edgecolor="#464554")
-    ax.set_title("Real-Data Missingness Audit Across Engineered Features", fontsize=12, fontweight="bold", pad=12)
-    ax.set_xlabel("Missing Values (%)")
-    ax.set_xlim(0, max(15.0, float(miss_pct.max()) * 1.18))
-    for bar in bars:
-        w = bar.get_width()
-        ax.text(w + 0.8, bar.get_y() + bar.get_height() / 2.0, f"{w:.1f}%", va="center", fontsize=8.5)
-    ax.grid(axis="x", alpha=0.5)
-    fig.savefig(os.path.join(FIGURES_DIR, "missing_values_analysis.png"), bbox_inches="tight")
-    plt.close(fig)
+def shares_author(df: pd.DataFrame, authors: set) -> np.ndarray:
+    return np.array([bool(authors.intersection(str(ids).split("|"))) for ids in df["author_ids"].fillna("")])
 
-    # 5. Peer-Review Turnaround Distribution (only genuine non-missing records)
-    turn_df = df[df["review_turnaround_days"].notna()][["is_retracted", "review_turnaround_days"]].copy()
-    fig, ax = plt.subplots(figsize=(8, 4.8), dpi=220)
-    if len(turn_df) >= 5 and turn_df["is_retracted"].nunique() == 2:
-        sns.boxplot(x="is_retracted", y="review_turnaround_days", hue="is_retracted", data=turn_df, palette=palette, ax=ax, width=0.4, legend=False)
-        ax.set_xticks([0, 1])
-        ax.set_xticklabels([f"Non-Retracted (n={int((turn_df['is_retracted']==0).sum())})", f"Retracted (n={int((turn_df['is_retracted']==1).sum())})"])
-        ax.set_title("Verified Crossref Peer-Review Turnaround Distribution", fontsize=12, fontweight="bold", pad=12)
-        ax.set_ylabel("Received-to-Accepted Days")
-        ax.set_xlabel("Publication Status (Excludes Unavailable Dates)")
-    else:
-        ax.text(0.5, 0.5, f"Insufficient genuine Crossref turnaround pairs (n={len(turn_df)})", ha="center", va="center", transform=ax.transAxes)
-        ax.set_title("Verified Crossref Peer-Review Turnaround Distribution", fontsize=12, fontweight="bold", pad=12)
-    ax.grid(axis="y", alpha=0.5)
-    fig.savefig(os.path.join(FIGURES_DIR, "review_turnaround_boxplot.png"), bbox_inches="tight")
-    plt.close(fig)
 
-    # 6. Observed 12-Month Citation Activity Comparison (New Feature Definition)
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12.5, 4.8), dpi=220)
-    cit_df = df[df["recent_citations_12m"].notna() & df["prior_citations_12m"].notna()].copy()
-    if len(cit_df) > 0:
-        for cls_val, lbl, clr in [(0, "Non-Retracted", "#4edea3"), (1, "Retracted", "#ffb4ab")]:
-            sub = cit_df[cit_df["is_retracted"] == cls_val]
-            vals = np.log1p(sub["recent_citations_12m"].values)
-            if len(vals) > 2 and np.std(vals) > 0:
-                sns.kdeplot(vals, ax=ax1, label=f"{lbl} (n={len(sub)})", color=clr, fill=True, alpha=0.3, linewidth=2)
-        ax1.set_title("Latest 12-Month Observed Citations (log1p)", fontsize=11, fontweight="bold")
-        ax1.set_xlabel("log(1 + recent_citations_12m)")
-        ax1.set_ylabel("Density")
-        ax1.legend()
-        ax1.grid(alpha=0.4)
+def grouped_splits(X: pd.DataFrame, y: np.ndarray, groups: np.ndarray, folds: int = FOLDS) -> Splits:
+    return list(StratifiedGroupKFold(n_splits=folds, shuffle=True, random_state=SEED).split(X, y, groups))
 
-        # Trend breakdown stacked bar by class
-        if "citation_activity_trend" in cit_df.columns:
-            trend_order = ["increasing", "stable", "decreasing"]
-            ct = pd.crosstab(cit_df["is_retracted"], cit_df["citation_activity_trend"], normalize="index") * 100.0
-            for t in trend_order:
-                if t not in ct.columns:
-                    ct[t] = 0.0
-            ct = ct[trend_order]
-            bottom = np.zeros(len(ct))
-            trend_colors = {"increasing": "#8083ff", "stable": "#4edea3", "decreasing": "#f59e0b"}
-            x_lbls = ["Non-Retracted" if idx == 0 else "Retracted" for idx in ct.index]
-            for t in trend_order:
-                vals = ct[t].values
-                ax2.bar(x_lbls, vals, bottom=bottom, label=t.capitalize(), color=trend_colors[t], width=0.45)
-                bottom += vals
-            ax2.set_title("12m vs. Preceding 12m Activity Trend (%)", fontsize=11, fontweight="bold")
-            ax2.set_ylabel("Share of Papers (%)")
-            ax2.legend()
-            ax2.grid(axis="y", alpha=0.4)
 
-    fig.suptitle("Observation-Based Citation Activity (Equal 12-Month OpenAlex Windows)", fontsize=12.5, fontweight="bold", y=1.02)
-    fig.savefig(os.path.join(FIGURES_DIR, "citation_activity_comparison.png"), bbox_inches="tight")
-    plt.close(fig)
+# ---------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------
 
-    # 7. Feature Correlation Heatmap
-    fig, ax = plt.subplots(figsize=(10.5, 8.5), dpi=220)
-    corr = df[FEATURE_COLUMNS].corr()
-    mask = np.triu(np.ones_like(corr, dtype=bool))
-    sns.heatmap(
-        corr,
-        mask=mask,
-        annot=True,
-        fmt=".2f",
-        cmap="coolwarm",
-        center=0,
-        vmin=-0.8,
-        vmax=0.8,
-        ax=ax,
-        cbar_kws={"shrink": 0.8},
-        annot_kws={"size": 7.5},
-    )
-    ax.set_title("Engineered Bibliometric & Network Feature Correlation Matrix", fontsize=12, fontweight="bold", pad=12)
-    plt.xticks(rotation=40, ha="right", fontsize=8.5)
-    plt.yticks(fontsize=8.5)
-    fig.savefig(os.path.join(FIGURES_DIR, "feature_correlation_heatmap.png"), bbox_inches="tight")
-    plt.close(fig)
+def _pipeline(clf: Any, scale: bool = False, smote: bool = False) -> Any:
+    """Imputation, scaling and SMOTE live inside the pipeline so they are refitted per fold."""
+    steps: List[Tuple[str, Any]] = [("imputer", SimpleImputer(strategy="median", keep_empty_features=True))]
+    if scale:
+        steps += [("log", FunctionTransformer(signed_log1p)), ("scaler", StandardScaler())]
+    if smote:
+        steps.append(("smote", SMOTE(random_state=SEED)))
+    steps.append(("clf", clf))
+    return ImbPipeline(steps) if smote else Pipeline(steps)
 
-    missing_summary = {
-        col: {
-            "missing_count": int(df[col].isna().sum()),
-            "missing_pct": round(float(df[col].isna().mean() * 100.0), 1),
-        }
-        for col in FEATURE_COLUMNS
+
+def _xgb(**params: Any) -> xgb.XGBClassifier:
+    base = dict(n_estimators=200, max_depth=3, learning_rate=0.05, subsample=0.85, colsample_bytree=0.85,
+                reg_lambda=2.0, eval_metric="logloss", random_state=SEED, n_jobs=1)
+    return xgb.XGBClassifier(**{**base, **params})
+
+
+def compare_imbalance_handling(X, y, splits: Splits) -> Dict[str, Any]:
+    """No correction, class weights and in-fold SMOTE for the same XGBoost settings."""
+    ratio = float((y == 0).sum() / (y == 1).sum())
+    rows = []
+    for name, model in (
+        ("None", _pipeline(_xgb())),
+        ("Class weights", _pipeline(_xgb(scale_pos_weight=ratio))),
+        ("SMOTE in folds", _pipeline(_xgb(), smote=True)),
+    ):
+        p = out_of_fold(model, X, y, splits)
+        rows.append({"strategy": name, "cv_pr_auc": round(float(average_precision_score(y, p)), 4),
+                     "cv_roc_auc": round(float(roc_auc_score(y, p)), 4)})
+    best = max(rows, key=lambda r: r["cv_pr_auc"])["strategy"]
+    return {"rows": rows, "selected": best}
+
+
+def tune_models(X, y, splits: Splits, strategy: str) -> Dict[str, Tuple[Any, Dict[str, Any]]]:
+    """Tune each family on the development folds with the chosen imbalance strategy."""
+    ratio = float((y == 0).sum() / (y == 1).sum())
+    weighted, smote = strategy == "Class weights", strategy == "SMOTE in folds"
+    class_weight = "balanced" if weighted else None
+    boost = {"scale_pos_weight": ratio} if weighted else {}
+    common = dict(scoring="average_precision", cv=splits, n_jobs=JOBS)
+    random = dict(**common, random_state=SEED)
+
+    searches = {
+        "Logistic Regression": GridSearchCV(
+            _pipeline(LogisticRegression(class_weight=class_weight, solver="saga", max_iter=5000, random_state=SEED), True, smote),
+            {"clf__alpha": [0.1, 1.0, 5.0, 20.0, 50.0], "clf__l1_ratio": [0.0, 0.5, 1.0]}, **common),
+        "Decision Tree": GridSearchCV(
+            _pipeline(DecisionTreeClassifier(class_weight=class_weight, random_state=SEED), smote=smote),
+            {"clf__max_depth": [3, 4, 5, 6], "clf__min_samples_leaf": [10, 20, 40], "clf__ccp_alpha": [0.0, 0.002]}, **common),
+        "Random Forest": RandomizedSearchCV(
+            _pipeline(RandomForestClassifier(n_estimators=300, class_weight=class_weight, random_state=SEED, n_jobs=1), smote=smote),
+            {"clf__max_depth": [4, 6, 8, 12, None], "clf__min_samples_leaf": [2, 4, 8, 15], "clf__max_features": ["sqrt", 0.5, 0.8]},
+            n_iter=14, **random),
+        "XGBoost": RandomizedSearchCV(
+            _pipeline(_xgb(**boost), smote=smote),
+            {"clf__max_depth": [2, 3, 4, 5], "clf__learning_rate": [0.02, 0.04, 0.08], "clf__n_estimators": [100, 200, 350],
+             "clf__min_child_weight": [1, 3, 6, 10], "clf__subsample": [0.7, 0.85, 1.0], "clf__colsample_bytree": [0.5, 0.7, 0.9],
+             "clf__reg_lambda": [1.0, 3.0, 8.0], "clf__reg_alpha": [0.0, 0.5, 2.0]}, n_iter=40, **random),
+        "LightGBM": RandomizedSearchCV(
+            _pipeline(LGBMClassifier(random_state=SEED, n_jobs=1, verbose=-1, subsample_freq=1, **boost), smote=smote),
+            {"clf__num_leaves": [4, 8, 15, 31], "clf__learning_rate": [0.02, 0.04, 0.08], "clf__n_estimators": [100, 200, 350],
+             "clf__min_child_samples": [10, 25, 50], "clf__subsample": [0.7, 0.9], "clf__colsample_bytree": [0.5, 0.8],
+             "clf__reg_lambda": [0.0, 3.0, 8.0]}, n_iter=30, **random),
     }
-    return missing_summary
+    tuned = {}
+    for name, search in searches.items():
+        started = time.time()
+        search.set_params(refit=False)
+        search.fit(X, y)
+        params = search.best_params_
+        tuned[name] = (clone(search.estimator).set_params(**params), {k.replace("clf__", ""): v for k, v in params.items()})
+        logger.info("Tuned %-20s CV PR-AUC %.4f (%.0fs)", name, search.best_score_, time.time() - started)
+
+    members = [(n.lower().replace(" ", "_"), tuned[n][0]) for n in ("Logistic Regression", "Random Forest", "XGBoost")]
+    tuned["Voting Ensemble"] = (VotingClassifier(members, voting="soft"), {})
+    tuned["Stacking Ensemble"] = (
+        StackingClassifier(members, final_estimator=LogisticRegression(max_iter=1000), cv=5, stack_method="predict_proba"), {})
+    return tuned
 
 
-def _eval_binary(y_true: np.ndarray, y_prob: np.ndarray, threshold: float = 0.5) -> Dict[str, float]:
-    y_pred = (y_prob >= threshold).astype(int)
+def out_of_fold(model: Any, X: pd.DataFrame, y: np.ndarray, splits: Splits) -> np.ndarray:
+    def one(train: np.ndarray, valid: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        return valid, clone(model).fit(X.iloc[train], y[train]).predict_proba(X.iloc[valid])[:, 1]
+
+    out = np.full(len(y), np.nan)
+    for valid, p in joblib.Parallel(n_jobs=JOBS)(joblib.delayed(one)(a, b) for a, b in splits):
+        out[valid] = p
+    return out
+
+
+def fold_scores(y: np.ndarray, p: np.ndarray, splits: Splits) -> Dict[str, float]:
+    ap = [average_precision_score(y[v], p[v]) for _, v in splits]
+    auc = [roc_auc_score(y[v], p[v]) for _, v in splits]
     return {
-        "precision": round(float(precision_score(y_true, y_pred, zero_division=0)), 4),
-        "recall": round(float(recall_score(y_true, y_pred, zero_division=0)), 4),
-        "f1": round(float(f1_score(y_true, y_pred, zero_division=0)), 4),
-        "roc_auc": round(float(roc_auc_score(y_true, y_prob)), 4),
-        "pr_auc": round(float(average_precision_score(y_true, y_prob)), 4),
-        "brier_score": round(float(brier_score_loss(y_true, y_prob)), 4),
+        "cv_pr_auc": round(float(np.mean(ap)), 4), "cv_pr_auc_se": round(float(np.std(ap, ddof=1) / np.sqrt(len(ap))), 4),
+        "cv_roc_auc": round(float(np.mean(auc)), 4),
     }
 
 
-def _find_optimal_f1_threshold(y_true: np.ndarray, oof_probs: np.ndarray) -> float:
-    precisions, recalls, thresholds = precision_recall_curve(y_true, oof_probs)
-    best_t = 0.5
-    best_f1 = -1.0
-    for p, r, t in zip(precisions[:-1], recalls[:-1], thresholds):
-        if p + r > 0:
-            f1 = 2 * p * r / (p + r)
-            if f1 > best_f1:
-                best_f1 = f1
-                best_t = float(t)
-    return round(best_t, 4)
-
-
-def run_training_pipeline() -> Dict[str, Any]:
-    if not os.path.exists(PROCESSED_FEATURES_PATH):
-        raise FileNotFoundError(
-            f"Processed real dataset not found at {PROCESSED_FEATURES_PATH}. "
-            "Run build_real_dataset() in src.data_pipeline first."
-        )
-
-    df = pd.read_csv(PROCESSED_FEATURES_PATH)
-    corpus_df = pd.read_csv(CORPUS_RAW_PATH) if os.path.exists(CORPUS_RAW_PATH) else df.copy()
-
-    # Validate required columns and drop invalid labels
-    df = df.dropna(subset=["is_retracted"]).drop_duplicates(subset=["OriginalPaperDOI"]).reset_index(drop=True)
-    df["is_retracted"] = df["is_retracted"].astype(int)
-
-    logger.info(
-        f"Training corpus loaded: {len(df)} unique real papers "
-        f"(Retracted={int(df['is_retracted'].sum())}, Controls={int((df['is_retracted']==0).sum())})"
+def select_model(scores: Dict[str, Dict[str, float]]) -> Tuple[str, str]:
+    """One-standard-error rule: prefer the simplest model that is statistically tied with the best."""
+    best = max(scores, key=lambda n: scores[n]["cv_pr_auc"])
+    floor = scores[best]["cv_pr_auc"] - scores[best]["cv_pr_auc_se"]
+    chosen = next(n for n in COMPLEXITY_ORDER if n in scores and scores[n]["cv_pr_auc"] >= floor)
+    if chosen == best:
+        return chosen, f"{chosen} has the highest cross-validated PR-AUC ({scores[best]['cv_pr_auc']:.3f}), and no simpler model is within one standard error."
+    return chosen, (
+        f"{best} has the highest cross-validated PR-AUC ({scores[best]['cv_pr_auc']:.3f}), but {chosen} "
+        f"({scores[chosen]['cv_pr_auc']:.3f}) is within one standard error ({scores[best]['cv_pr_auc_se']:.3f}). "
+        "The simpler model is preferred when the data cannot separate them."
     )
 
-    missing_summary = generate_eda_figures(df, corpus_df)
 
-    X = df[FEATURE_COLUMNS].copy()
-    y = df["is_retracted"].values
-    groups = df["Journal"].fillna("Unknown_Journal").astype(str).values
-    years = df["PublicationYear"].fillna(2020).astype(int).values
+def calibrated(model: Any, X, y, groups, method: str = "sigmoid") -> CalibratedClassifierCV:
+    """One model fitted on all rows, plus a calibrator fitted on its group-aware out-of-fold scores."""
+    return CalibratedClassifierCV(
+        clone(model), method=method, cv=grouped_splits(X, y, groups), ensemble=False).fit(X, y)
 
-    # 1. Leakage-free Stratified 80/20 Hold-Out Split (Test set untouched until final evaluation!)
-    X_train, X_test, y_train, y_test, g_train, g_test, yr_train, yr_test = train_test_split(
-        X, y, groups, years, test_size=0.20, random_state=42, stratify=y
-    )
 
-    # Guard against asymmetric missingness caused by upstream API daily quota limits
-    asymmetric_masked_features: List[str] = []
-    for col in FEATURE_COLUMNS:
-        m0 = float(X_train.loc[y_train == 0, col].isna().mean())
-        m1 = float(X_train.loc[y_train == 1, col].isna().mean())
-        if abs(m0 - m1) > 0.45 and max(m0, m1) > 0.70:
-            asymmetric_masked_features.append(col)
-            X_train[col] = np.nan
-            X_test[col] = np.nan
-            X[col] = np.nan
-    if asymmetric_masked_features:
-        logger.warning(
-            f"Masked {asymmetric_masked_features} in training/eval due to >45% class-asymmetric "
-            "missingness (prevents models from exploiting API-quota imputation constants)."
-        )
+def calibrated_scores(fitted: CalibratedClassifierCV, oof: np.ndarray) -> np.ndarray:
+    """Put uncalibrated out-of-fold probabilities on the scale of a fitted calibrator."""
+    clipped = np.clip(oof, 1e-9, 1 - 1e-9)
+    # Platt scaling in scikit-learn is fitted on the logit of predict_proba.
+    return np.asarray(fitted.calibrated_classifiers_[0].calibrators[0].predict(np.log(clipped / (1 - clipped))))
 
-    pos_count = int(y_train.sum())
-    neg_count = int((y_train == 0).sum())
-    scale_pos_weight = float(neg_count) / float(max(1, pos_count))
-    cv_strat = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
 
-    # 2. L1 vs L2 Regularization Shrinkage Plot (fitted strictly on X_train)
-    X_tr_scaled = StandardScaler().fit_transform(SimpleImputer(strategy="median", keep_empty_features=True).fit_transform(X_train))
-    alphas = np.logspace(-2, 2, 16)
-    l1_coefs, l2_coefs = [], []
-    for a in alphas:
-        m1 = LogisticRegression(alpha=float(a), l1_ratio=1.0, solver="saga", class_weight="balanced", max_iter=4000, random_state=42)
-        m1.fit(X_tr_scaled, y_train)
-        l1_coefs.append(m1.coef_[0])
+def nested_calibrated_oof(model: Any, X, y, groups, splits: Splits, method: str) -> np.ndarray:
+    """Calibrated predictions for rows that neither the model nor its calibrator has seen."""
+    def one(train, valid):
+        fitted = calibrated(model, X.iloc[train], y[train], groups[train], method)
+        return valid, fitted.predict_proba(X.iloc[valid])[:, 1]
 
-        m2 = LogisticRegression(alpha=float(a), l1_ratio=0.0, solver="lbfgs", class_weight="balanced", max_iter=1000, random_state=42)
-        m2.fit(X_tr_scaled, y_train)
-        l2_coefs.append(m2.coef_[0])
+    out = np.full(len(y), np.nan)
+    for valid, p in joblib.Parallel(n_jobs=JOBS)(joblib.delayed(one)(a, b) for a, b in splits):
+        out[valid] = p
+    return out
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.5, 5), dpi=220)
-    ax1.plot(alphas, l1_coefs, linewidth=1.6)
-    ax1.set_xscale("log")
-    ax1.set_title("L1 Lasso Coefficient Shrinkage (Feature Sparsity)", fontsize=11, fontweight="bold")
-    ax1.set_xlabel("Regularization Strength (1 / C)")
-    ax1.set_ylabel("Standardized Coefficient")
-    ax1.grid(alpha=0.4)
 
-    ax2.plot(alphas, l2_coefs, linewidth=1.6)
-    ax2.set_xscale("log")
-    ax2.set_title("L2 Ridge Coefficient Shrinkage (Collinearity Attenuation)", fontsize=11, fontweight="bold")
-    ax2.set_xlabel("Regularization Strength (1 / C)")
-    ax2.set_ylabel("Standardized Coefficient")
-    ax2.grid(alpha=0.4)
-    fig.savefig(os.path.join(FIGURES_DIR, "coefficient_shrinkage.png"), bbox_inches="tight")
-    plt.close(fig)
+# ---------------------------------------------------------------------------
+# Supporting analyses
+# ---------------------------------------------------------------------------
 
-    # 3. Compare SMOTE vs Class-Weighted Imbalance Handling via 5-Fold Stratified CV on Training Set
-    smote_k = min(5, max(1, pos_count - 1))
-    xgb_smote_pipe = ImbPipeline([
-        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-        ("smote", SMOTE(k_neighbors=smote_k, random_state=42)),
-        ("classifier", xgb.XGBClassifier(
-            n_estimators=100, max_depth=3, learning_rate=0.06,
-            subsample=0.85, colsample_bytree=0.85, reg_alpha=0.5, reg_lambda=2.0,
-            eval_metric="logloss", random_state=42, n_jobs=1,
-        )),
-    ])
-    xgb_weighted_pipe = SkPipeline([
-        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-        ("classifier", xgb.XGBClassifier(
-            n_estimators=100, max_depth=3, learning_rate=0.06,
-            subsample=0.85, colsample_bytree=0.85, reg_alpha=0.5, reg_lambda=2.0,
-            scale_pos_weight=scale_pos_weight,
-            eval_metric="logloss", random_state=42, n_jobs=1,
-        )),
-    ])
+def group_ablation(model: Any, X, y, splits: Splits, full_score: float) -> List[Dict[str, Any]]:
+    """Cross-validated PR-AUC change when one signal group is blanked out."""
+    rows = []
+    for group in dict.fromkeys(m["group"] for m in FEATURE_METADATA.values()):
+        reduced = X.copy()
+        reduced[[c for c in FEATURE_COLUMNS if FEATURE_METADATA[c]["group"] == group]] = np.nan
+        score = fold_scores(y, out_of_fold(model, reduced, y, splits), splits)["cv_pr_auc"]
+        rows.append({"removed": group, "cv_pr_auc": score, "change": round(score - full_score, 4)})
+    return rows
 
-    oof_smote = cross_val_predict(xgb_smote_pipe, X_train, y_train, cv=cv_strat, method="predict_proba")[:, 1]
-    oof_weighted = cross_val_predict(xgb_weighted_pipe, X_train, y_train, cv=cv_strat, method="predict_proba")[:, 1]
-    smote_cv_pr = float(average_precision_score(y_train, oof_smote))
-    weighted_cv_pr = float(average_precision_score(y_train, oof_weighted))
-    use_smote_for_xgb = smote_cv_pr >= weighted_cv_pr
 
-    imbalance_comparison = {
-        "smote_in_fold_cv_pr_auc": round(smote_cv_pr, 4),
-        "smote_in_fold_cv_roc_auc": round(float(roc_auc_score(y_train, oof_smote)), 4),
-        "class_weighted_cv_pr_auc": round(weighted_cv_pr, 4),
-        "class_weighted_cv_roc_auc": round(float(roc_auc_score(y_train, oof_weighted)), 4),
-        "selected_strategy": "SMOTE (inside training folds)" if use_smote_for_xgb else "Class-Weighted (scale_pos_weight)",
-    }
-    logger.info(f"Imbalance comparison (Train CV PR-AUC): SMOTE={smote_cv_pr:.4f}, Weighted={weighted_cv_pr:.4f}")
+def missingness_shortcut_test(X, y, splits: Splits) -> Dict[str, Any]:
+    """Can the label be predicted from which values are missing? About 0.5 means no shortcut."""
+    flags = X.isna().astype(float)
+    p = out_of_fold(LogisticRegression(max_iter=1000), flags, y, splits)
+    return {"cv_roc_auc": round(float(roc_auc_score(y, p)), 4), "cv_pr_auc": round(float(average_precision_score(y, p)), 4),
+            "prevalence": round(float(y.mean()), 4)}
 
-    # 4. Build All Candidate Models (Strict In-Fold Preprocessing)
-    lr_unreg = SkPipeline([
-        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-        ("scaler", StandardScaler()),
-        ("classifier", LogisticRegression(alpha=1e-4, l1_ratio=0.0, solver="lbfgs", class_weight="balanced", max_iter=1500, random_state=42)),
-    ])
-    lr_l1 = ImbPipeline([
-        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-        ("scaler", StandardScaler()),
-        ("smote", SMOTE(k_neighbors=smote_k, random_state=42)),
-        ("classifier", LogisticRegression(alpha=2.5, l1_ratio=1.0, solver="saga", max_iter=4000, random_state=42)),
-    ])
-    lr_l2 = SkPipeline([
-        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-        ("scaler", StandardScaler()),
-        ("classifier", LogisticRegression(alpha=2.0, l1_ratio=0.0, solver="lbfgs", class_weight="balanced", max_iter=1500, random_state=42)),
-    ])
-    dt_unpruned = SkPipeline([
-        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-        ("classifier", DecisionTreeClassifier(max_depth=None, min_samples_split=2, class_weight="balanced", random_state=42)),
-    ])
-    dt_pruned = SkPipeline([
-        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-        ("classifier", DecisionTreeClassifier(max_depth=4, min_samples_leaf=5, ccp_alpha=0.012, class_weight="balanced", random_state=42)),
-    ])
-    rf_model = ImbPipeline([
-        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-        ("smote", SMOTE(k_neighbors=smote_k, random_state=42)),
-        ("classifier", RandomForestClassifier(n_estimators=200, max_depth=5, min_samples_leaf=3, max_features="sqrt", random_state=42)),
-    ])
 
-    # XGBoost Default + RandomizedSearchCV PR-AUC Tuned
-    if use_smote_for_xgb:
-        xgb_default = ImbPipeline([
-            ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-            ("smote", SMOTE(k_neighbors=smote_k, random_state=42)),
-            ("classifier", xgb.XGBClassifier(n_estimators=100, max_depth=4, learning_rate=0.08, eval_metric="logloss", random_state=42, n_jobs=1)),
-        ])
-    else:
-        xgb_default = SkPipeline([
-            ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-            ("classifier", xgb.XGBClassifier(n_estimators=100, max_depth=4, learning_rate=0.08, scale_pos_weight=scale_pos_weight, eval_metric="logloss", random_state=42, n_jobs=1)),
-        ])
+def shap_analysis(model: Any, X: pd.DataFrame, background: pd.DataFrame, limit: int = 250) -> Dict[str, Any]:
+    sample = X.sample(min(limit, len(X)), random_state=SEED)
+    result = compute_shap_matrix(model, sample, background)
+    values = result["values"]
+    strength = np.abs(values).mean(axis=0)
+    order = np.argsort(strength)[::-1]
+    importance = [{
+        "feature": FEATURE_COLUMNS[i], "label": FEATURE_METADATA[FEATURE_COLUMNS[i]]["label"],
+        "group": FEATURE_METADATA[FEATURE_COLUMNS[i]]["group"], "mean_abs_shap": round(float(strength[i]), 4),
+        "importance": round(float(strength[i] / strength.sum()), 4),
+    } for i in order]
+    ranks = sample.rank(pct=True)
+    summary = [{
+        "feature": FEATURE_COLUMNS[i], "label": FEATURE_METADATA[FEATURE_COLUMNS[i]]["label"],
+        "points": [[round(float(v), 4), None if np.isnan(r) else round(float(r), 3)]
+                   for v, r in zip(values[:, i], ranks.iloc[:, i])],
+    } for i in order[:10]]
+    dependence = [{
+        "feature": FEATURE_COLUMNS[i], "label": FEATURE_METADATA[FEATURE_COLUMNS[i]]["label"],
+        "points": [[round(float(x), 5), round(float(v), 4)] for x, v in zip(sample.iloc[:, i], values[:, i]) if not np.isnan(x)],
+    } for i in order[:6]]
+    return {"method": result["method"], "unit": result["unit"], "n": len(sample),
+            "importance": importance, "summary": summary, "dependence": dependence}
 
-    param_dist = {
-        "classifier__max_depth": [2, 3, 4],
-        "classifier__learning_rate": [0.03, 0.05, 0.08, 0.12],
-        "classifier__n_estimators": [80, 120, 160],
-        "classifier__subsample": [0.75, 0.85, 1.0],
-        "classifier__colsample_bytree": [0.7, 0.85, 1.0],
-        "classifier__min_child_weight": [1, 2, 3, 5],
-        "classifier__gamma": [0.0, 0.1, 0.3],
-        "classifier__reg_alpha": [0.1, 0.5, 1.0, 2.0],
-        "classifier__reg_lambda": [1.0, 2.5, 5.0],
-    }
-    search = RandomizedSearchCV(
-        xgb_default,
-        param_distributions=param_dist,
-        n_iter=25,
-        scoring="average_precision",
-        cv=cv_strat,
-        random_state=42,
-        n_jobs=1,
-    )
-    search.fit(X_train, y_train)
-    xgb_tuned = search.best_estimator_
-    xgb_best_params = {k.replace("classifier__", ""): v for k, v in search.best_params_.items()}
-    logger.info(f"XGBoost RandomizedSearchCV best 5-Fold PR-AUC: {search.best_score_:.4f} | params={xgb_best_params}")
 
-    # Soft Voting Classifier vs. Genuine Stacking Classifier
-    voting_clf = VotingClassifier(
-        estimators=[("lr_l2", lr_l2), ("rf", rf_model), ("xgb_tuned", xgb_tuned)],
-        voting="soft",
-    )
-    stacking_clf = StackingClassifier(
-        estimators=[("lr_l2", lr_l2), ("rf", rf_model), ("xgb_tuned", xgb_tuned)],
-        final_estimator=LogisticRegression(alpha=1.0, l1_ratio=0.0, class_weight="balanced", max_iter=1000, random_state=42),
-        cv=cv_strat,
-        stack_method="predict_proba",
-        passthrough=False,
-    )
+# ---------------------------------------------------------------------------
+# Pipeline
+# ---------------------------------------------------------------------------
 
-    candidate_models: Dict[str, Any] = {
-        "Logistic Regression (Unregularized)": lr_unreg,
-        "Logistic Regression (L1 Lasso)": lr_l1,
-        "Logistic Regression (L2 Ridge)": lr_l2,
-        "Decision Tree (Unpruned)": dt_unpruned,
-        "Decision Tree (Pruned & Regularized)": dt_pruned,
-        "Random Forest (Bagging)": rf_model,
-        "XGBoost (Default)": xgb_default,
-        "XGBoost (Tuned & Regularized)": xgb_tuned,
-        "Soft Voting Ensemble": voting_clf,
-        "Stacking Ensemble (Meta-Learner)": stacking_clf,
-    }
+def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
+    study, external = load_dataset(PROCESSED_FEATURES_PATH), load_dataset(EXTERNAL_FEATURES_PATH)
+    with open(DATASET_MANIFEST_PATH, encoding="utf-8") as handle:
+        manifest = json.load(handle)
 
-    # Fit all candidates strictly on X_train, select thresholds from OOF CV predictions on X_train
-    model_rows: List[Dict[str, Any]] = []
-    test_curves: Dict[str, Dict[str, Any]] = {}
-    fitted_models: Dict[str, Any] = {}
-    oof_thresholds: Dict[str, float] = {}
+    dev, test = study[study.publication_year < TEST_YEAR], study[study.publication_year == TEST_YEAR]
+    duplicates = near_duplicate_pairs(dev, test)
+    dev = dev[~dev.doi.isin({d["left"] for d in duplicates})].reset_index(drop=True)
+    ext_duplicates = near_duplicate_pairs(dev, external)
+    external = external[~external.doi.isin({d["right"] for d in ext_duplicates})].reset_index(drop=True)
+    test = test.reset_index(drop=True)
 
-    for name, est in candidate_models.items():
-        oof_probs = cross_val_predict(est, X_train, y_train, cv=cv_strat, method="predict_proba")[:, 1]
-        cv_metrics = _eval_binary(y_train, oof_probs, threshold=0.5)
-        opt_thresh = _find_optimal_f1_threshold(y_train, oof_probs)
-        oof_thresholds[name] = opt_thresh
+    X, y, sets = dev[FEATURE_COLUMNS], dev.is_retracted.to_numpy(), dev.match_set.to_numpy()
+    X_test, y_test, test_sets = test[FEATURE_COLUMNS], test.is_retracted.to_numpy(), test.match_set.to_numpy()
+    X_ext, y_ext = external[FEATURE_COLUMNS], external.is_retracted.to_numpy()
+    splits = grouped_splits(X, y, sets)
+    logger.info("Development %d (%d retracted), test %d (%d), external %d (%d)",
+                len(y), y.sum(), len(y_test), y_test.sum(), len(y_ext), y_ext.sum())
 
-        est.fit(X_train, y_train)
-        fitted_models[name] = est
+    # 1. Choices made on development folds only.
+    imbalance = compare_imbalance_handling(X, y, splits)
+    models = tune_models(X, y, splits, imbalance["selected"])
+    oof = {name: out_of_fold(model, X, y, splits) for name, (model, _) in models.items()}
+    cv = {name: fold_scores(y, p, splits) for name, p in oof.items()}
+    chosen, reason = select_model(cv)
+    logger.info("Selected %s. %s", chosen, reason)
+    chosen_model = models[chosen][0]
 
-        # Untouched Hold-Out Test Evaluation
-        test_probs = est.predict_proba(X_test)[:, 1]
-        test_metrics_default = _eval_binary(y_test, test_probs, threshold=0.5)
-        test_metrics_opt = _eval_binary(y_test, test_probs, threshold=opt_thresh)
+    calibration_options = {"Uncalibrated": oof[chosen]}
+    for label, method in (("Platt scaling", "sigmoid"), ("Isotonic", "isotonic")):
+        calibration_options[label] = nested_calibrated_oof(chosen_model, X, y, sets, splits, method)
+    calibration_cv = {k: ev.calibration_summary(y, p) for k, p in calibration_options.items()}
+    oof_cal = calibration_options["Platt scaling"]
+    threshold = ev.best_f1_threshold(y, oof_cal)
+    limits = ev.derive_category_boundaries(y, oof_cal)
 
-        model_rows.append({
-            "model": name,
-            "cv_pr_auc": cv_metrics["pr_auc"],
-            "cv_roc_auc": cv_metrics["roc_auc"],
-            "precision": test_metrics_opt["precision"],
-            "recall": test_metrics_opt["recall"],
-            "f1": test_metrics_opt["f1"],
-            "roc_auc": test_metrics_opt["roc_auc"],
-            "pr_auc": test_metrics_opt["pr_auc"],
-            "brier_score": test_metrics_opt["brier_score"],
-            "oof_threshold": opt_thresh,
-            "f1_at_0_50": test_metrics_default["f1"],
+    # 2. Final fits and the single test evaluation.
+    comparison, test_scores = [], {}
+    for name, (model, params) in models.items():
+        started = time.time()
+        fitted = calibrated(model, X, y, sets)
+        logger.info("Calibrated %-20s (%.0fs)", name, time.time() - started)
+        p = fitted.predict_proba(X_test)[:, 1]
+        cut = threshold if name == chosen else ev.best_f1_threshold(y, calibrated_scores(fitted, oof[name]))
+        test_scores[name] = p
+        comparison.append({
+            "model": name, "kind": "candidate", "selected": name == chosen, **cv[name],
+            **ev.binary_metrics(y_test, p, cut), "ci": ev.cluster_bootstrap(y_test, p, test_sets, cut, rounds=400),
+            "curves": ev.curve_points(y_test, p), "params": params,
         })
+        if name == chosen:
+            final = fitted
+    journal_only = _pipeline(LogisticRegression(), scale=True)
+    for name, model, columns in (
+        ("Majority class", DummyClassifier(strategy="prior"), FEATURE_COLUMNS),
+        ("Journal retraction rate only", journal_only, ["journal_retraction_rate"]),
+        ("Citation count only", clone(journal_only), ["cited_by_count"]),
+    ):
+        scores = fold_scores(y, out_of_fold(model, X[columns], y, splits), splits)
+        p = clone(model).fit(X[columns], y).predict_proba(X_test[columns])[:, 1]
+        cut = 0.5 if name == "Majority class" else ev.best_f1_threshold(y, out_of_fold(model, X[columns], y, splits))
+        test_scores[name] = p
+        comparison.append({"model": name, "kind": "baseline", "selected": False, **scores, **ev.binary_metrics(y_test, p, cut),
+                           "ci": ev.cluster_bootstrap(y_test, p, test_sets, cut, rounds=400), "curves": ev.curve_points(y_test, p)})
 
-        p_curve, r_curve, _ = precision_recall_curve(y_test, test_probs)
-        fpr, tpr, _ = roc_curve(y_test, test_probs)
-        test_curves[name] = {
-            "precision": p_curve,
-            "recall": r_curve,
-            "fpr": fpr,
-            "tpr": tpr,
-            "pr_auc": test_metrics_opt["pr_auc"],
-            "roc_auc": test_metrics_opt["roc_auc"],
-            "y_prob": test_probs,
-            "y_pred": (test_probs >= opt_thresh).astype(int),
-        }
+    # 3. Robustness of the selected model.
+    p_test, raw_model = test_scores[chosen], final.calibrated_classifiers_[0].estimator
+    p_test_raw, p_ext = raw_model.predict_proba(X_test)[:, 1], final.predict_proba(X_ext)[:, 1]
 
-    results_df = pd.DataFrame(model_rows).sort_values("pr_auc", ascending=False).reset_index(drop=True)
-    logger.info("\nUntouched Test Set Benchmark:\n" + results_df[["model", "precision", "recall", "f1", "roc_auc", "pr_auc", "brier_score"]].to_string(index=False))
+    def validation(name: str, note: str, truth, p, groups) -> Dict[str, Any]:
+        return {"name": name, "note": note, **ev.binary_metrics(truth, p, threshold),
+                "ci": ev.cluster_bootstrap(truth, p, groups, threshold, rounds=600)}
 
-    # 5. Select Winning Regularized/Ensemble Model by Training CV PR-AUC (test set remains untouched!)
-    deploy_candidates = [
-        r for r in model_rows
-        if r["model"] not in ("Logistic Regression (Unregularized)", "Decision Tree (Unpruned)")
+    journal_groups = dev.source_id.to_numpy()
+    p_journal = nested_calibrated_oof(chosen_model, X, y, journal_groups, grouped_splits(X, y, journal_groups), "sigmoid")
+    early = dev.publication_year.to_numpy() <= TEST_YEAR - 3
+    p_mature = calibrated(chosen_model, X[early], y[early], sets[early]).predict_proba(X_test)[:, 1]
+    overlap = shares_author(test, author_set(dev))
+    ext_groups = np.arange(len(y_ext))
+    validations = [
+        validation("Matched-set cross-validation", "Development papers; each matched set stays in one fold.", y, oof_cal, sets),
+        validation("Unseen journals", "Development papers; no journal appears in both training and validation folds.", y, p_journal, journal_groups),
+        validation("Later papers (test set)", f"Trained on 2012-{TEST_YEAR - 1}, tested on {TEST_YEAR}.", y_test, p_test, test_sets),
+        validation("Later papers, matured labels", f"Trained only on papers up to {TEST_YEAR - 3}, whose outcomes were fully known when the {TEST_YEAR} papers were observed.", y_test, p_mature, test_sets),
+        validation("No shared authors", f"Test papers with no author in the development set ({int(overlap.sum())} of {len(test)} removed).", y_test[~overlap], p_test[~overlap], test_sets[~overlap]),
+        validation("External sample", "Separately sampled retractions and random, unmatched journal articles.", y_ext, p_ext, ext_groups),
     ]
-    cv_sorted = pd.DataFrame(deploy_candidates).sort_values("cv_pr_auc", ascending=False).reset_index(drop=True)
-    winning_name = str(cv_sorted.iloc[0]["model"])
-    winning_raw_pipeline = fitted_models[winning_name]
-    logger.info(f"Selected winning model by 5-Fold CV PR-AUC (without test snooping): {winning_name}")
+    baseline = "Journal retraction rate only"
+    comparisons = {
+        "versus_journal_baseline": ev.paired_difference(y_test, p_test, test_scores[baseline], test_sets),
+        "versus_logistic_regression": ev.paired_difference(y_test, p_test, test_scores["Logistic Regression"], test_sets),
+    }
 
-    # 6. Probability Calibration (CalibratedClassifierCV fitted strictly on X_train via CV)
-    calibrated_model = CalibratedClassifierCV(
-        estimator=winning_raw_pipeline,
-        method="sigmoid",
-        cv=cv_strat,
-    )
-    calibrated_model.fit(X_train, y_train)
+    population = manifest.get("population_estimate")
+    prevalence = None
+    if population:
+        adjusted = ev.adjust_for_prevalence(np.array([0.1, 0.25, 0.5, 0.75]), float(y.mean()), population["rate"])
+        prevalence = {**population, "study_rate": round(float(y.mean()), 4), "examples": [
+            {"score": s, "adjusted_probability": round(float(a), 6)} for s, a in zip((10, 25, 50, 75), adjusted)]}
 
-    oof_cal_probs = cross_val_predict(calibrated_model, X_train, y_train, cv=cv_strat, method="predict_proba")[:, 1]
-    oof_uncal_probs = cross_val_predict(winning_raw_pipeline, X_train, y_train, cv=cv_strat, method="predict_proba")[:, 1]
-    test_cal_probs = calibrated_model.predict_proba(X_test)[:, 1]
-    test_uncal_probs = winning_raw_pipeline.predict_proba(X_test)[:, 1]
-
-    cal_eval_test = _eval_binary(y_test, test_cal_probs, threshold=0.5)
-    cal_eval_oof = _eval_binary(y_train, oof_cal_probs, threshold=0.5)
-
-    # Validate Operating Thresholds (0-29 Low, 30-59 Moderate, 60-100 High) on OOF Validation Predictions
-    band_stats = []
-    for label, lo, hi in [
-        ("Low (0-29)", 0.0, 0.30),
-        ("Moderate (30-59)", 0.30, 0.60),
-        ("High (60-100)", 0.60, 1.01),
-    ]:
-        mask_oof = (oof_cal_probs >= lo) & (oof_cal_probs < hi)
-        mask_test = (test_cal_probs >= lo) & (test_cal_probs < hi)
-        band_stats.append({
-            "band": label,
-            "oof_count": int(mask_oof.sum()),
-            "oof_observed_retraction_rate": round(float(y_train[mask_oof].mean()), 4) if mask_oof.sum() > 0 else None,
-            "test_count": int(mask_test.sum()),
-            "test_observed_retraction_rate": round(float(y_test[mask_test].mean()), 4) if mask_test.sum() > 0 else None,
-        })
-
-    cutoff_validation = {}
-    for cutoff in (0.30, 0.50, 0.60):
-        cutoff_validation[f"cutoff_{int(cutoff*100)}"] = {
-            "oof": _eval_binary(y_train, oof_cal_probs, threshold=cutoff),
-            "test": _eval_binary(y_test, test_cal_probs, threshold=cutoff),
-        }
-
-    # 7. Temporal Validation & Group-Aware Cross-Validation (Journal Grouping)
-    temporal_results = {}
-    unique_years = sorted(df["PublicationYear"].dropna().astype(int).unique())
-    if len(unique_years) >= 3:
-        split_year = int(np.percentile(unique_years, 65))
-        tr_mask = df["PublicationYear"].astype(int) <= split_year
-        te_mask = df["PublicationYear"].astype(int) > split_year
-        if tr_mask.sum() >= 30 and te_mask.sum() >= 15 and df.loc[tr_mask, "is_retracted"].nunique() == 2 and df.loc[te_mask, "is_retracted"].nunique() == 2:
-            temp_pipe = CalibratedClassifierCV(estimator=winning_raw_pipeline, method="sigmoid", cv=3)
-            temp_pipe.fit(X.loc[tr_mask], y[tr_mask])
-            temp_probs = temp_pipe.predict_proba(X.loc[te_mask])[:, 1]
-            temporal_results = {
-                "train_years": f"<= {split_year} (n={int(tr_mask.sum())}, pos={int(y[tr_mask].sum())})",
-                "validation_years": f"> {split_year} (n={int(te_mask.sum())}, pos={int(y[te_mask].sum())})",
-                **_eval_binary(y[te_mask], temp_probs, threshold=0.5),
-            }
-
-    group_cv_results = {}
-    if len(np.unique(g_train)) >= 5:
-        sgkf = StratifiedGroupKFold(n_splits=5)
-        grp_probs = cross_val_predict(winning_raw_pipeline, X_train, y_train, cv=sgkf, groups=g_train, method="predict_proba")[:, 1]
-        group_cv_results = {
-            "grouping_variable": "Journal",
-            "n_splits": 5,
-            "unique_journals_in_train": int(len(np.unique(g_train))),
-            **_eval_binary(y_train, grp_probs, threshold=0.5),
-        }
-
-    # 8. Evaluation Figures
-    # 8A. PR & ROC Curves
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5.8), dpi=220)
-    curve_colors = ["#8083ff", "#4edea3", "#ffb4ab", "#f59e0b", "#38bdf8", "#a78bfa", "#fb7185", "#34d399", "#e879f9", "#94a3b8"]
-    for idx, (mname, cdata) in enumerate(test_curves.items()):
-        c = curve_colors[idx % len(curve_colors)]
-        ax1.plot(cdata["recall"], cdata["precision"], label=f"{mname} ({cdata['pr_auc']:.3f})", color=c, linewidth=1.7)
-        ax2.plot(cdata["fpr"], cdata["tpr"], label=f"{mname} ({cdata['roc_auc']:.3f})", color=c, linewidth=1.7)
-
-    ax1.axhline(y=float(y_test.mean()), color="#908fa0", linestyle="--", label=f"No-Skill Baseline ({y_test.mean():.2f})")
-    ax1.set_title("Precision-Recall Curves (Untouched Test Set)", fontsize=11.5, fontweight="bold")
-    ax1.set_xlabel("Recall")
-    ax1.set_ylabel("Precision")
-    ax1.legend(loc="lower left", fontsize=7.2)
-    ax1.grid(alpha=0.4)
-
-    ax2.plot([0, 1], [0, 1], color="#908fa0", linestyle="--", label="Random Chance (0.50)")
-    ax2.set_title("ROC Curves (Untouched Test Set)", fontsize=11.5, fontweight="bold")
-    ax2.set_xlabel("False Positive Rate")
-    ax2.set_ylabel("True Positive Rate")
-    ax2.legend(loc="lower right", fontsize=7.2)
-    ax2.grid(alpha=0.4)
-    fig.savefig(os.path.join(FIGURES_DIR, "pr_roc_curves.png"), bbox_inches="tight")
-    plt.close(fig)
-
-    # 8B. Confusion Matrices
-    fig, axes = plt.subplots(1, 3, figsize=(14.5, 4.4), dpi=220)
-    cm_models = [
-        "Logistic Regression (L2 Ridge)",
-        "Random Forest (Bagging)",
-        winning_name,
-    ]
-    for idx, mname in enumerate(cm_models):
-        ax = axes[idx]
-        cm = confusion_matrix(y_test, test_curves[mname]["y_pred"])
-        sns.heatmap(cm, annot=True, fmt="d", cmap="Blues", cbar=False, ax=ax, annot_kws={"size": 13, "weight": "bold"})
-        ax.set_title(mname, fontsize=10, fontweight="bold")
-        ax.set_xlabel("Predicted")
-        ax.set_ylabel("Actual" if idx == 0 else "")
-        ax.set_xticklabels(["Control", "Retracted"])
-        ax.set_yticklabels(["Control", "Retracted"])
-    fig.suptitle("Untouched Test Set Confusion Matrices", fontsize=12.5, fontweight="bold", y=1.03)
-    fig.savefig(os.path.join(FIGURES_DIR, "confusion_matrices.png"), bbox_inches="tight")
-    plt.close(fig)
-
-    # 8C. Calibration Curve (Reliability Diagram)
-    fig, ax = plt.subplots(figsize=(7.5, 5), dpi=220)
-    n_bins = min(8, max(4, int(y_test.sum() // 3)))
-    prob_true_uncal, prob_pred_uncal = calibration_curve(y_test, test_uncal_probs, n_bins=n_bins, strategy="quantile")
-    prob_true_cal, prob_pred_cal = calibration_curve(y_test, test_cal_probs, n_bins=n_bins, strategy="quantile")
-    ax.plot([0, 1], [0, 1], "--", color="#908fa0", label="Perfect Calibration")
-    ax.plot(prob_pred_uncal, prob_true_uncal, "s-", color="#f59e0b", label=f"Uncalibrated (Brier={brier_score_loss(y_test, test_uncal_probs):.3f})")
-    ax.plot(prob_pred_cal, prob_true_cal, "o-", color="#4edea3", linewidth=2, label=f"Platt-Calibrated (Brier={brier_score_loss(y_test, test_cal_probs):.3f})")
-    ax.set_title(f"Probability Calibration Curve ({winning_name})", fontsize=11.5, fontweight="bold")
-    ax.set_xlabel("Mean Predicted Probability")
-    ax.set_ylabel("Observed Fraction of Retracted Papers")
-    ax.legend()
-    ax.grid(alpha=0.4)
-    fig.savefig(os.path.join(FIGURES_DIR, "calibration_curve.png"), bbox_inches="tight")
-    plt.close(fig)
-
-    # 8D. Feature Importance (Global SHAP Mean |value| on Tuned XGBoost)
-    xgb_imputer = xgb_tuned.named_steps["imputer"]
-    X_test_imp = xgb_imputer.transform(X_test)
-    xgb_clf = xgb_tuned.named_steps["classifier"]
-    explainer = shap.TreeExplainer(xgb_clf)
-    shap_vals = np.asarray(explainer.shap_values(X_test_imp))
-    if shap_vals.ndim == 3:
-        shap_vals = shap_vals[:, :, 1]
-    mean_abs_shap = np.mean(np.abs(shap_vals), axis=0)
-    total_shap = float(np.sum(mean_abs_shap)) or 1.0
-    norm_shap = mean_abs_shap / total_shap
-
-    feat_imp_df = pd.DataFrame({
-        "feature": FEATURE_COLUMNS,
-        "label": [FEATURE_METADATA[c]["label"] for c in FEATURE_COLUMNS],
-        "importance": np.round(norm_shap, 4),
-        "mean_abs_shap": np.round(mean_abs_shap, 4),
-    }).sort_values("importance", ascending=True)
-
-    fig, ax = plt.subplots(figsize=(9, 5.8), dpi=220)
-    bars = ax.barh(feat_imp_df["label"], feat_imp_df["importance"], color="#8083ff", edgecolor="#464554")
-    ax.set_title("Global Feature Importance (Normalized Mean |SHAP| on Test Set)", fontsize=11.5, fontweight="bold", pad=12)
-    ax.set_xlabel("Normalized Mean |SHAP Value| Share")
-    for bar in bars:
-        w = bar.get_width()
-        ax.text(w + 0.004, bar.get_y() + bar.get_height() / 2.0, f"{w:.3f}", va="center", fontsize=8.5)
-    ax.set_xlim(0, max(feat_imp_df["importance"]) * 1.18)
-    ax.grid(axis="x", alpha=0.5)
-    fig.savefig(os.path.join(FIGURES_DIR, "feature_importance.png"), bbox_inches="tight")
-    plt.close(fig)
-
-    # 9. Save Versioned Model Bundle & Genuine Metrics JSON
+    background = X.sample(min(150, len(X)), random_state=SEED)
+    explanations = shap_analysis(raw_model, X_test, background)
+    chosen_row = next(r for r in comparison if r["model"] == chosen)
+    categories = {"development": ev.category_table(y, oof_cal, limits), "test": ev.category_table(y_test, p_test, limits),
+                  "external": ev.category_table(y_ext, p_ext, limits)}
     trained_at = datetime.now(timezone.utc).isoformat()
-    model_bundle = {
-        "schema_version": SCHEMA_VERSION,
-        "model_version": APP_VERSION,
-        "feature_columns": FEATURE_COLUMNS,
-        "model_name": f"Calibrated {winning_name}",
-        "base_model_name": winning_name,
-        "estimator": calibrated_model,
-        "raw_estimator": winning_raw_pipeline,
-        "background_sample": X_train.iloc[:min(100, len(X_train))].copy(),
-        "trained_at": trained_at,
-        "calibration_method": "Platt Scaling (Sigmoid CalibratedClassifierCV, 5-Fold Stratified CV on Training Set)",
-        "operating_thresholds": DEFAULT_RISK_THRESHOLDS,
-        "validated_optimal_f1_threshold": oof_thresholds[winning_name],
-        "threshold_validation": {
-            "bands": band_stats,
-            "cutoffs": cutoff_validation,
-        },
-        "xgb_best_params": xgb_best_params,
+    versions = {p: importlib.metadata.version(p) for p in ("scikit-learn", "xgboost", "lightgbm", "shap", "numpy", "pandas", "imbalanced-learn")}
+    context = {
+        "evaluated_on": f"{len(y_test)} papers published in {TEST_YEAR} ({int(y_test.sum())} retracted)",
+        "test_n": len(y_test), "test_positives": int(y_test.sum()), "prevalence": chosen_row["prevalence"],
+        **{k: chosen_row[k] for k in ("roc_auc", "pr_auc", "brier_score", "precision", "recall")},
+        "roc_auc_ci": chosen_row["ci"]["roc_auc"], "pr_auc_ci": chosen_row["ci"]["pr_auc"],
     }
-    joblib.dump(model_bundle, MODEL_ARTIFACT_PATH)
-    logger.info(f"Saved versioned calibrated model bundle to {MODEL_ARTIFACT_PATH}")
 
-    best_test_row = results_df[results_df["model"] == winning_name].iloc[0]
-    metrics_payload = {
-        "schema_version": SCHEMA_VERSION,
-        "generated_at": trained_at,
-        "dataset_summary": {
-            "total_papers": int(len(df)),
-            "retracted_papers": int(df["is_retracted"].sum()),
-            "control_papers": int((df["is_retracted"] == 0).sum()),
-            "train_size": int(len(X_train)),
-            "test_size": int(len(X_test)),
-            "class_imbalance_ratio": f"1 : {round(neg_count / max(1, pos_count), 2)}",
-            "positive_source": "Retraction Watch Database (data/retractions.csv)",
-            "control_source": "Crossref (Journal ISSN + Year Matched) & EuropePMC (Field + Year Matched)",
-            "asymmetric_quota_masked_features": asymmetric_masked_features,
-            "missingness": missing_summary,
+    bundle = {
+        "schema_version": SCHEMA_VERSION, "model_version": trained_at[:10], "feature_columns": FEATURE_COLUMNS,
+        "model_name": f"Calibrated {chosen}", "base_model_name": chosen, "estimator": final, "raw_estimator": raw_model,
+        "background_sample": background, "trained_at": trained_at, "library_versions": versions,
+        "calibration_method": "Platt scaling on matched-set out-of-fold predictions",
+        "operating_thresholds": limits, "decision_threshold": threshold,
+        "category_evidence": categories["test"], "evaluation_context": context,
+    }
+    joblib.dump(bundle, MODEL_ARTIFACT_PATH, compress=3)
+
+    with open(HISTORY_PATH, encoding="utf-8") as handle:
+        v3 = json.load(handle)
+    metrics = {
+        "schema_version": SCHEMA_VERSION, "generated_at": trained_at, "library_versions": versions,
+        "target": manifest["target_definition"],
+        "dataset": {
+            "study": manifest["study"], "external": manifest["external"], "selection_flow": manifest["selection_flow"],
+            "retraction_watch": manifest["retraction_watch"], "built_at": manifest["built_at"], "sources": manifest["sources"],
+            "splits": {
+                "development": {"n": len(y), "positives": int(y.sum()), "years": f"2012-{TEST_YEAR - 1}"},
+                "test": {"n": len(y_test), "positives": int(y_test.sum()), "years": str(TEST_YEAR)},
+                "external": {"n": len(y_ext), "positives": int(y_ext.sum()), "years": "2012-2018"},
+            },
+            "near_duplicates_removed": {"development_vs_test": duplicates, "development_vs_external": ext_duplicates},
+            "author_overlap": {"test_papers_sharing_an_author": int(overlap.sum()), "test_papers": len(test)},
         },
-        "kpis": {
-            "best_model": f"Calibrated {winning_name}",
-            "selection_criterion": "5-Fold Stratified CV PR-AUC (Training Set)",
-            "pr_auc": float(cal_eval_test["pr_auc"]),
-            "roc_auc": float(cal_eval_test["roc_auc"]),
-            "f1_score": float(best_test_row["f1"]),
-            "brier_score": float(cal_eval_test["brier_score"]),
-            "class_imbalance_ratio": f"1 : {round(neg_count / max(1, pos_count), 2)}",
-        },
+        "selection": {"model": chosen, "criterion": "Cross-validated PR-AUC, one-standard-error rule", "reason": reason,
+                      "imbalance": imbalance},
+        "headline": chosen_row, "model_comparison": comparison, "paired_differences": comparisons,
         "calibration": {
-            "method": "Sigmoid (Platt Scaling) via 5-Fold Stratified CV on Training Set",
-            "oof_metrics": cal_eval_oof,
-            "test_metrics": cal_eval_test,
-            "uncalibrated_test_brier": round(float(brier_score_loss(y_test, test_uncal_probs)), 4),
-            "calibrated_test_brier": round(float(brier_score_loss(y_test, test_cal_probs)), 4),
+            "method": bundle["calibration_method"], "development": calibration_cv,
+            "test": {"Uncalibrated": ev.calibration_summary(y_test, p_test_raw), "Platt scaling": ev.calibration_summary(y_test, p_test)},
+            "prevalence_adjustment": prevalence,
         },
-        "threshold_validation": {
-            "operating_thresholds": DEFAULT_RISK_THRESHOLDS,
-            "oof_optimal_f1_threshold": oof_thresholds[winning_name],
-            "bands": band_stats,
-            "cutoffs": cutoff_validation,
-        },
-        "imbalance_comparison": imbalance_comparison,
-        "temporal_validation": temporal_results,
-        "group_cv_validation": group_cv_results,
-        "xgb_best_params": xgb_best_params,
-        "model_comparison": results_df.to_dict(orient="records"),
-        "feature_importances": feat_imp_df.sort_values("importance", ascending=False)[["feature", "label", "importance", "mean_abs_shap"]].to_dict(orient="records"),
-        "figures": [
-            {"id": "class_dist", "title": "Corpus Class Distribution", "filename": "class_distribution.png", "category": "EDA"},
-            {"id": "reasons_bar", "title": "Top Retraction Watch Reason Categories", "filename": "retraction_reasons_barchart.png", "category": "EDA"},
-            {"id": "ret_years", "title": "Matched Corpus by Publication Year", "filename": "retractions_by_year.png", "category": "EDA"},
-            {"id": "missing_vals", "title": "Real-Data Missingness Analysis", "filename": "missing_values_analysis.png", "category": "EDA"},
-            {"id": "turnaround_box", "title": "Verified Peer-Review Turnaround Distribution", "filename": "review_turnaround_boxplot.png", "category": "EDA"},
-            {"id": "citation_act", "title": "Observed 12-Month Citation Activity Comparison", "filename": "citation_activity_comparison.png", "category": "EDA"},
-            {"id": "corr_heatmap", "title": "Feature Correlation Matrix", "filename": "feature_correlation_heatmap.png", "category": "EDA"},
-            {"id": "shrinkage_path", "title": "L1 vs L2 Regularization Shrinkage Paths", "filename": "coefficient_shrinkage.png", "category": "Modeling"},
-            {"id": "pr_roc_curves", "title": "Precision-Recall & ROC Curves", "filename": "pr_roc_curves.png", "category": "Evaluation"},
-            {"id": "confusion_matrices", "title": "Untouched Test Set Confusion Matrices", "filename": "confusion_matrices.png", "category": "Evaluation"},
-            {"id": "calibration_curve", "title": "Probability Calibration Reliability Curve", "filename": "calibration_curve.png", "category": "Evaluation"},
-            {"id": "feature_importance", "title": "Global SHAP Feature Importance", "filename": "feature_importance.png", "category": "Evaluation"},
-        ],
+        "categories": {"boundaries": limits, "decision_threshold": threshold, **categories,
+                       "rule": "High: at least twice the study's retraction rate. Low: at most 60% of it. Set on out-of-fold development predictions."},
+        "validation": validations,
+        "robustness": {"missingness_shortcut": missingness_shortcut_test(X, y, splits),
+                       "group_ablation": group_ablation(chosen_model, X, y, splits, cv[chosen]["cv_pr_auc"])},
+        "explainability": explanations,
+        "feature_definitions": [{"feature": c, **FEATURE_METADATA[c]} for c in FEATURE_COLUMNS],
+        "history": [{
+            "version": "3.0.0", "model": v3["kpis"]["best_model"], "generated_at": v3["generated_at"],
+            "n": v3["dataset_summary"]["total_papers"], "test_n": v3["dataset_summary"]["test_size"],
+            "roc_auc": v3["kpis"]["roc_auc"], "pr_auc": v3["kpis"]["pr_auc"], "brier_score": v3["kpis"]["brier_score"],
+            "note": "Not comparable with v4: different target and sample, random split, and features that used information recorded after retraction.",
+        }],
     }
-
-    with open(METRICS_JSON_PATH, "w", encoding="utf-8") as f:
-        json.dump(metrics_payload, f, indent=2)
-    logger.info(f"Exported genuine evaluation metrics JSON to {METRICS_JSON_PATH}")
-    return metrics_payload
+    if make_figures:
+        from src.figures import generate_all
+        metrics["figures"] = generate_all(study, external, metrics, X, y)
+    with open(METRICS_JSON_PATH, "w", encoding="utf-8") as handle:
+        json.dump(metrics, handle, indent=1, allow_nan=False)
+    logger.info("Test ROC-AUC %.3f, PR-AUC %.3f, Brier %.3f", *(chosen_row[k] for k in ("roc_auc", "pr_auc", "brier_score")))
+    return metrics
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     run_training_pipeline()

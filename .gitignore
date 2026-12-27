@@ -12,6 +12,8 @@ frontend/dist/
 
 # Datasets, Cache & Temporary Uploads
 data/*.csv
+data/raw/
+data/processed/
 data/cache/
 uploads/
 tmp/
@@ -21,3 +23,4 @@ tmp/
 # Local backups and nested historical copy
 backups/
 /RESEARCH PAPER RETRACTION RISK PREDICTION/
+logs/

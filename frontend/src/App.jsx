@@ -1,96 +1,77 @@
-import React, { useState, useEffect, useCallback } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import Navbar from './components/Navbar'
 import ScannerView from './components/ScannerView'
 import AnalyticsView from './components/AnalyticsView'
 import MethodologyView from './components/MethodologyView'
+import { getHealth, getMetrics } from './lib/api'
+
+const VIEWS = {
+  scanner: 'Paper Risk Scanner',
+  analytics: 'Model Analytics',
+  methodology: 'Methodology',
+}
+const viewFromHash = () => {
+  const id = window.location.hash.replace(/^#\/?/, '')
+  return VIEWS[id] ? id : 'scanner'
+}
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('scanner')
-  const [backendStatus, setBackendStatus] = useState({
-    state: 'checking',
-    detail: 'Checking Flask API health...',
-    maxUploadMb: 20,
-  })
-  const [metrics, setMetrics] = useState(null)
-  const [metricsLoading, setMetricsLoading] = useState(false)
-  const [metricsError, setMetricsError] = useState('')
+  const [view, setView] = useState(viewFromHash)
+  const [health, setHealth] = useState({ state: 'checking' })
+  const [metrics, setMetrics] = useState({ state: 'loading' })
 
   const checkHealth = useCallback(async () => {
-    setBackendStatus((prev) => ({ ...prev, state: 'checking' }))
+    setHealth((previous) => ({ ...previous, state: 'checking' }))
     try {
-      const res = await fetch('/api/health')
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data = await res.json()
-      setBackendStatus({
-        state: data.model_loaded ? 'healthy' : 'degraded',
-        detail: data.model_loaded
-          ? `${data.model_name} (Schema v${data.schema_version})`
-          : data.error || 'Model artifact not loaded',
-        maxUploadMb: data.max_upload_mb || 20,
-      })
-    } catch (err) {
-      setBackendStatus({
-        state: 'offline',
-        detail: `Cannot reach Flask backend: ${err.message}`,
-        maxUploadMb: 20,
-      })
+      const data = await getHealth()
+      setHealth({ state: data.model_loaded ? 'ready' : 'degraded', data })
+    } catch (error) {
+      setHealth({ state: 'offline', message: error.message })
     }
   }, [])
 
   const loadMetrics = useCallback(async () => {
-    setMetricsLoading(true)
-    setMetricsError('')
+    setMetrics({ state: 'loading' })
     try {
-      const res = await fetch('/api/metrics')
-      const data = await res.json()
-      if (!res.ok) {
-        throw new Error(data.error || `HTTP ${res.status}`)
-      }
-      setMetrics(data)
-    } catch (err) {
-      setMetrics(null)
-      setMetricsError(err.message || 'Failed to retrieve model evaluation metrics from Flask backend.')
-    } finally {
-      setMetricsLoading(false)
+      setMetrics({ state: 'ready', data: await getMetrics() })
+    } catch (error) {
+      setMetrics({ state: 'error', message: error.message })
     }
   }, [])
 
   useEffect(() => {
     checkHealth()
     loadMetrics()
+    const onHash = () => {
+      setView(viewFromHash())
+      window.scrollTo(0, 0)
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
   }, [checkHealth, loadMetrics])
 
+  useEffect(() => {
+    document.title = `${VIEWS[view]} | RetractGuard`
+  }, [view])
+
   return (
-    <div className="min-h-screen bg-surface text-on-surface flex flex-col">
-      <Navbar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        backendStatus={backendStatus}
-        onRefreshHealth={checkHealth}
-      />
-
-      <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {activeTab === 'scanner' && (
-          <ScannerView maxUploadMb={backendStatus.maxUploadMb} />
-        )}
-        {activeTab === 'analytics' && (
-          <AnalyticsView
-            metrics={metrics}
-            loading={metricsLoading}
-            error={metricsError}
-            onRetry={loadMetrics}
-          />
-        )}
-        {activeTab === 'methodology' && <MethodologyView />}
+    <div className="flex min-h-screen flex-col">
+      <a href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main').focus() }}
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded focus:bg-primary focus:px-4 focus:py-2 focus:text-surface">
+        Skip to content
+      </a>
+      <Navbar views={VIEWS} active={view} health={health} onRefresh={checkHealth} />
+      <main id="main" tabIndex={-1} className="mx-auto w-full max-w-5xl flex-1 px-4 pb-20 pt-10 outline-none sm:px-6 sm:pt-14">
+        {/* The scanner stays mounted so an analysis survives a look at another page. */}
+        <div hidden={view !== 'scanner'}><ScannerView maxUploadMb={health.data?.max_upload_mb ?? 20} /></div>
+        {view === 'analytics' && <AnalyticsView metrics={metrics} onRetry={loadMetrics} />}
+        {view === 'methodology' && <MethodologyView metrics={metrics.data} />}
       </main>
-
-      <footer className="border-t border-outline-variant/25 py-5 mt-10">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-outline">
-          <span>RetractGuard — Academic Retraction Risk Analytics</span>
-          <span className="font-mono">
-            Data: Retraction Watch · OpenAlex · Crossref (Statistical Risk Indicator Only)
-          </span>
-        </div>
+      <footer className="border-t border-outline-variant/40">
+        <p className="mx-auto max-w-5xl px-4 py-6 text-sm leading-relaxed text-outline sm:px-6">
+          RetractGuard estimates statistical patterns linked to retraction. It does not detect misconduct. Data from
+          Retraction Watch, OpenAlex, Crossref and PubMed.
+        </p>
       </footer>
     </div>
   )

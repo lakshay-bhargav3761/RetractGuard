@@ -1,8 +1,6 @@
 """
-RetractGuard Central Model Inference Service
-Enforces strict versioned feature-schema compatibility, runs live OpenAlex/Crossref
-enrichment, computes calibrated probability scores, and produces genuine SHAP
-explanations without fabricated defaults or heuristic fallbacks.
+Inference service: loads the versioned model bundle, checks schema compatibility, and
+turns an assembled paper into a score, category, explanation and completeness summary.
 """
 
 import os
@@ -11,7 +9,6 @@ from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
 import joblib
-import pandas as pd
 
 from src.config import (
     SCHEMA_VERSION,
@@ -22,6 +19,7 @@ from src.config import (
 )
 from src.data_pipeline import (
     normalize_doi,
+    observation_context,
     retrieve_and_assemble_paper,
     get_retraction_watch_index,
 )
@@ -33,7 +31,13 @@ from src.features import (
     classify_risk_score,
 )
 
-logger = logging.getLogger("RetractGuardInference")
+logger = logging.getLogger("retractguard.inference")
+
+
+DISCLAIMER = (
+    "An estimated statistical indicator based on the available scholarly metadata and historical patterns. "
+    "This is not proof of misconduct or a prediction guarantee."
+)
 
 
 class ModelUnavailableError(RuntimeError):
@@ -113,6 +117,7 @@ class RetractionPredictor:
             "schema_version": self.model_bundle.get("schema_version"),
             "trained_at": self.model_bundle.get("trained_at"),
             "calibration_method": self.model_bundle.get("calibration_method"),
+            "library_versions": self.model_bundle.get("library_versions"),
             "operating_thresholds": self.model_bundle.get("operating_thresholds", DEFAULT_RISK_THRESHOLDS),
         }
 
@@ -124,57 +129,43 @@ class RetractionPredictor:
         provenance = assembled["provenance"]
         feature_df = build_feature_dataframe([raw_features])
 
-        estimator = self.model_bundle["estimator"]
-        raw_estimator = self.model_bundle["raw_estimator"]
-        background_sample = self.model_bundle.get("background_sample")
-        thresholds = self.model_bundle.get("operating_thresholds") or DEFAULT_RISK_THRESHOLDS
-
-        proba = float(estimator.predict_proba(feature_df)[0][1])
-        proba = max(0.0, min(1.0, proba))
-        risk_score = round(proba * 100.0, 1)
-        classification = classify_risk_score(risk_score, thresholds=thresholds)
-
-        explanations = compute_model_explanations(
-            raw_estimator,
-            feature_df,
-            raw_features,
-            provenance,
-            background_df=background_sample,
-            top_k=8,
-        )
+        bundle = self.model_bundle
+        thresholds = bundle.get("operating_thresholds") or DEFAULT_RISK_THRESHOLDS
+        proba = float(bundle["estimator"].predict_proba(feature_df)[0][1])
+        risk_score = round(min(1.0, max(0.0, proba)) * 100.0, 1)
+        category = classify_risk_score(risk_score, thresholds)
+        band = next((b for b in bundle.get("category_evidence", []) if b["category"] == category["risk_level"]), None)
+        observation = assembled.get("observation") or observation_context(None)
         completeness = compute_data_completeness(raw_features)
-        signals = group_signal_details(assembled)
-        timestamp = datetime.now(timezone.utc).isoformat()
 
         return {
             "input_mode": input_mode,
             "paper_metadata": assembled["metadata"],
+            "observation": observation,
             "prediction": {
                 "risk_score": risk_score,
                 "calibrated_probability": round(proba, 4),
-                "risk_level": classification["risk_level"],
-                "risk_tone": classification["tone"],
-                "guidance": classification["guidance"],
-                "model_name": self.model_bundle.get("model_name"),
-                "base_model_name": self.model_bundle.get("base_model_name"),
+                "risk_level": category["risk_level"],
+                "risk_tone": category["tone"],
+                "guidance": category["guidance"],
+                "model_name": bundle.get("model_name"),
+                "base_model_name": bundle.get("base_model_name"),
+                "model_trained_at": bundle.get("trained_at"),
                 "schema_version": SCHEMA_VERSION,
                 "app_version": APP_VERSION,
-                "prediction_timestamp": timestamp,
-                "calibration_note": self.model_bundle.get("calibration_method"),
+                "prediction_timestamp": datetime.now(timezone.utc).isoformat(),
+                "calibration_note": bundle.get("calibration_method"),
                 "operating_thresholds": thresholds,
-                "thresholds_note": (
-                    "Initial operating bands: Low (0–29.9), Moderate (30.0–59.9), High (60.0–100.0), "
-                    "validated against out-of-fold calibration curves on the training corpus."
-                ),
-                "disclaimer": (
-                    "This score is a model-estimated statistical risk indicator based on bibliometric, "
-                    "citation-window, and editorial metadata signals. It is not proof that a paper will be "
-                    "retracted or that any author has committed misconduct."
-                ),
+                "category_evidence": band,
+                "evaluation_context": bundle.get("evaluation_context"),
+                "disclaimer": DISCLAIMER,
             },
             "data_completeness": completeness,
-            "explanations": explanations,
-            "signals": signals,
+            "explanations": compute_model_explanations(
+                bundle["raw_estimator"], feature_df, raw_features, provenance,
+                background_df=bundle.get("background_sample"),
+            ),
+            "signals": group_signal_details(assembled),
         }
 
     def predict_by_doi(self, doi: str) -> Dict[str, Any]:
@@ -184,7 +175,7 @@ class RetractionPredictor:
 
         norm_doi = normalize_doi(doi)
         if not norm_doi:
-            raise ValueError("Invalid DOI format. Example valid DOI: 10.1038/s41586-021-03819-2")
+            raise ValueError("That is not a valid DOI. A DOI looks like 10.1038/s41586-021-03819-2.")
 
         assembled = retrieve_and_assemble_paper(norm_doi, rw_index=get_retraction_watch_index())
         return self._score_assembled(assembled, input_mode="doi")
@@ -237,7 +228,7 @@ class RetractionPredictor:
             col: {
                 "status": "retrieved" if (col == "author_count" and author_count is not None) else "unavailable",
                 "source": "Uploaded PDF Extraction" if (col == "author_count" and author_count is not None) else "Unavailable",
-                "note": None if (col == "author_count" and author_count is not None) else "No indexed DOI matched in OpenAlex or Crossref",
+                "note": None if (col == "author_count" and author_count is not None) else "The paper has no DOI record in OpenAlex or Crossref",
             }
             for col in FEATURE_COLUMNS
         }
@@ -260,7 +251,7 @@ class RetractionPredictor:
                 "publication_date": confirmed.get("publication_date") or None,
                 "is_open_access": None,
                 "open_access_status": None,
-                "metadata_sources": ["Uploaded PDF (Unindexed / No DOI Match)"],
+                "metadata_sources": ["Uploaded PDF"],
                 "retrieval_status": "pdf_only",
                 "openalex_id": None,
                 "known_retraction_notice": get_retraction_watch_index().lookup_doi(norm_doi) if norm_doi else None,
@@ -269,10 +260,7 @@ class RetractionPredictor:
             "provenance": provenance,
             "details": {
                 "citation_activity": {"citation_activity_trend": "unavailable"},
-                "author_history": {},
-                "self_citations": {},
-                "journal_baseline": {},
-                "peer_review": {},
             },
+            "observation": observation_context(None),
         }
         return self._score_assembled(assembled, input_mode="pdf")

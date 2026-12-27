@@ -36,7 +36,14 @@ export default {
         "error": "#ffb4ab",
         "on-error": "#690005",
         "error-container": "#93000a",
-        "on-error-container": "#ffdad6"
+        "on-error-container": "#ffdad6",
+        // Chart pair, validated for colour-vision deficiency on the dark surface.
+        "raised": "#d9784a",
+        "raised-text": "#eba07c",
+        "lowered": "#3f93d6",
+        "tone-low": "#5aa897",
+        "tone-moderate": "#cfa14a",
+        "tone-high": "#d9784a"
       },
       fontFamily: {
         sans: ["Inter", "sans-serif"],

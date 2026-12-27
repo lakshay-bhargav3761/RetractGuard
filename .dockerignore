@@ -1,0 +1,11 @@
+**
+!requirements.txt
+!src/**
+!backend/**
+!models/**
+!reports/figures/**
+!frontend/**
+frontend/node_modules
+frontend/dist
+**/__pycache__
+**/.env*

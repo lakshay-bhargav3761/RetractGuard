@@ -1,313 +1,248 @@
 import React, { useState } from 'react'
-import { AlertCircle, RefreshCw, X, Maximize2 } from 'lucide-react'
+import { count, longDate, num, pct, range } from '../lib/format'
+import {
+  ACCENT, BarList, CalibrationChart, ConfusionMatrix, COOL, CurveChart, DependenceChart, IntervalList, ShapSummary, WARM,
+} from './charts/charts'
+import { Button, Disclosure, Facts, Notice, Section, Skeleton, Tabs } from './ui'
 
-export default function AnalyticsView({ metrics, loading, error, onRetry }) {
-  const [categoryFilter, setCategoryFilter] = useState('All')
-  const [modalFig, setModalFig] = useState(null)
+const TABS = [
+  { id: 'models', label: 'Models' }, { id: 'calibration', label: 'Calibration' }, { id: 'validation', label: 'Validation' },
+  { id: 'explainability', label: 'Explainability' }, { id: 'data', label: 'Data' },
+]
+const STACK = 'space-y-14'
+const PAIR = 'grid gap-x-12 gap-y-12 md:grid-cols-2'
 
-  if (loading) {
-    return (
-      <div className="py-20 flex flex-col items-center justify-center gap-3 text-on-surface-variant">
-        <RefreshCw className="w-6 h-6 animate-spin text-primary" />
-        <p className="text-sm font-mono">Loading model evaluation metrics from backend...</p>
-      </div>
-    )
-  }
-
-  if (error || !metrics) {
-    return (
-      <div className="bg-surface-container-low border border-error/40 rounded-xl p-6 space-y-4">
-        <div className="flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-error shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <h2 className="text-base font-semibold text-on-surface">Model Analytics Unavailable</h2>
-            <p className="text-sm text-on-surface-variant">
-              {error || 'No evaluation metrics artifact was returned by the Flask backend.'}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onRetry}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-surface-container-high hover:bg-surface-variant border border-outline-variant/40 text-xs font-medium text-on-surface transition-colors"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Retry Loading Metrics
-        </button>
-      </div>
-    )
-  }
-
-  const kpis = metrics.kpis || {}
-  const ds = metrics.dataset_summary || {}
-  const cal = metrics.calibration || {}
-  const imb = metrics.imbalance_comparison || {}
-  const tempVal = metrics.temporal_validation || {}
-  const grpVal = metrics.group_cv_validation || {}
-  const threshVal = metrics.threshold_validation || {}
-  const figures = metrics.figures || []
-
-  const filteredFigs = figures.filter(
-    (f) => categoryFilter === 'All' || f.category === categoryFilter
-  )
-
+function Models({ m }) {
+  const [focus, setFocus] = useState(m.selection.model)
+  const row = m.model_comparison.find((r) => r.model === focus)
+  const test = m.dataset.splits.test
+  const cell = 'py-2.5 pl-3 text-right tabular-nums'
+  const wide = `${cell} hidden md:table-cell`
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-on-surface">
-            Model &amp; Exploratory Analytics
-          </h1>
-          <p className="text-sm text-on-surface-variant max-w-3xl">
-            Measured outputs from the real Retraction Watch &amp; OpenAlex/Crossref dataset ({ds.total_papers ?? '—'} papers, schema v{metrics.schema_version}).
-          </p>
-        </div>
-        <div className="text-xs font-mono text-outline">
-          Selected Model: <span className="text-primary">{kpis.best_model}</span>
+    <div className={STACK}>
+      <Section title="Model comparison" intro={`Scored once on ${test.n} papers from ${test.years}, of which ${test.positives} were retracted. Select a model to highlight it in the charts.`}>
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-b border-outline-variant/60 text-xs text-outline">
+              <th scope="col" className="py-2 text-left font-medium">Model</th>
+              <th scope="col" className="pl-3 text-right font-medium">ROC-AUC</th><th scope="col" className="pl-3 text-right font-medium">PR-AUC</th>
+              {['Precision', 'Recall'].map((h) => <th key={h} scope="col" className="hidden pl-3 text-right font-medium md:table-cell">{h}</th>)}
+              <th scope="col" className="pl-3 text-right font-medium">F1</th>
+              {['MCC', 'Brier', 'CV PR-AUC'].map((h) => <th key={h} scope="col" className="hidden pl-3 text-right font-medium md:table-cell">{h}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {m.model_comparison.map((r) => (
+              <tr key={r.model} className={`border-b border-outline-variant/30 ${r.model === focus ? 'bg-surface-container' : ''}`}>
+                <th scope="row" className="text-left font-normal">
+                  <button type="button" aria-pressed={r.model === focus} onClick={() => setFocus(r.model)} className="min-h-11 w-full px-2 text-left hover:text-primary">
+                    <span className={r.selected ? 'font-medium' : ''}>{r.model}</span>
+                    {r.selected && <span className="ml-2 text-xs text-primary">selected</span>}
+                    {r.kind === 'baseline' && <span className="ml-2 text-xs text-outline">baseline</span>}
+                  </button>
+                </th>
+                <td className={cell}>{num(r.roc_auc, 2)}</td><td className={cell}>{num(r.pr_auc, 2)}</td>
+                <td className={wide}>{num(r.precision, 2)}</td><td className={wide}>{num(r.recall, 2)}</td>
+                <td className={cell}>{num(r.f1, 2)}</td>
+                <td className={wide}>{num(r.mcc, 2)}</td><td className={wide}>{num(r.brier_score)}</td><td className={wide}>{num(r.cv_pr_auc, 2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="mt-4 max-w-prose text-sm leading-relaxed text-outline">
+          A model that guesses scores 0.50 for ROC-AUC and {num(m.headline.prevalence, 2)} for PR-AUC. A lower Brier score is better.
+        </p>
+      </Section>
+      <Section title="Why this model?">
+        <p className="max-w-prose text-sm leading-relaxed text-on-surface-variant">{m.selection.reason} The test results played no part in the choice.</p>
+      </Section>
+      <div className={PAIR}>
+        <CurveChart title="ROC curve" rows={m.model_comparison} curve="roc" focus={focus} xLabel="False positive rate" yLabel="True positive rate" metric={{ key: 'roc_auc', label: 'ROC-AUC' }} reference="diagonal" />
+        <CurveChart title="Precision-recall curve" rows={m.model_comparison} curve="pr" focus={focus} xLabel="Recall" yLabel="Precision" metric={{ key: 'pr_auc', label: 'PR-AUC' }} reference={m.headline.prevalence} />
+      </div>
+      <div className={PAIR}>
+        <ConfusionMatrix title={`Confusion matrix: ${focus}`} note={`Flagged when the calibrated probability is at least ${num(row.threshold, 2)}. This cut-off was set on development data.`} matrix={row.confusion_matrix} />
+        <div>
+          <p className="mb-4 text-sm font-medium">{focus} in detail</p>
+          <Facts className="grid-cols-2" items={[
+            ['ROC-AUC, 95% interval', range(row.ci.roc_auc)], ['PR-AUC, 95% interval', range(row.ci.pr_auc)],
+            ['Precision, 95% interval', range(row.ci.precision)], ['Recall, 95% interval', range(row.ci.recall)],
+            ['Accuracy', num(row.accuracy, 2)], ['Log loss', num(row.log_loss)],
+          ]} />
         </div>
       </div>
+      <div>
+        <Disclosure title="Handling class imbalance" summary={m.selection.imbalance.selected}>
+          <BarList title="Cross-validated PR-AUC" note="Same XGBoost settings. SMOTE was applied inside the training folds only." format={(v) => num(v)}
+            items={m.selection.imbalance.rows.map((r) => ({ label: r.strategy, bars: [{ value: r.cv_pr_auc }] }))} />
+        </Disclosure>
+        <Disclosure title="Results from the previous version">
+          {m.history.map((h) => (
+            <div key={h.version} className="max-w-prose space-y-2 text-sm leading-relaxed text-on-surface-variant">
+              <p>Version {h.version}, {h.model}: ROC-AUC {num(h.roc_auc)}, PR-AUC {num(h.pr_auc)}, Brier score {num(h.brier_score)}, tested on {h.test_n} papers.</p>
+              <p>{h.note}</p>
+            </div>
+          ))}
+        </Disclosure>
+      </div>
+    </div>
+  )
+}
 
-      {/* KPI Strip */}
-      <section className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-4 space-y-1">
-          <span className="text-xs text-outline">Test PR-AUC</span>
-          <div className="text-2xl font-semibold font-mono text-primary">
-            {typeof kpis.pr_auc === 'number' ? kpis.pr_auc.toFixed(3) : 'Unavailable'}
-          </div>
-          <span className="text-[11px] text-on-surface-variant">Primary Imbalance Metric</span>
-        </div>
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-4 space-y-1">
-          <span className="text-xs text-outline">Test ROC-AUC</span>
-          <div className="text-2xl font-semibold font-mono text-secondary">
-            {typeof kpis.roc_auc === 'number' ? kpis.roc_auc.toFixed(3) : 'Unavailable'}
-          </div>
-          <span className="text-[11px] text-on-surface-variant">Ranking Discrimination</span>
-        </div>
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-4 space-y-1">
-          <span className="text-xs text-outline">Test F1-Score</span>
-          <div className="text-2xl font-semibold font-mono text-tertiary">
-            {typeof kpis.f1_score === 'number' ? kpis.f1_score.toFixed(3) : 'Unavailable'}
-          </div>
-          <span className="text-[11px] text-on-surface-variant">OOF-Validated Threshold</span>
-        </div>
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-4 space-y-1">
-          <span className="text-xs text-outline">Calibrated Brier</span>
-          <div className="text-2xl font-semibold font-mono text-on-surface">
-            {typeof kpis.brier_score === 'number' ? kpis.brier_score.toFixed(3) : 'Unavailable'}
-          </div>
-          <span className="text-[11px] text-on-surface-variant">
-            Uncal: {typeof cal.uncalibrated_test_brier === 'number' ? cal.uncalibrated_test_brier.toFixed(3) : '—'}
-          </span>
-        </div>
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-4 space-y-1 col-span-2 lg:col-span-1">
-          <span className="text-xs text-outline">Class Ratio</span>
-          <div className="text-2xl font-semibold font-mono text-on-surface">
-            {kpis.class_imbalance_ratio || '—'}
-          </div>
-          <span className="text-[11px] text-on-surface-variant">
-            {ds.retracted_papers ?? 0} Retracted / {ds.control_papers ?? 0} Control
-          </span>
-        </div>
-      </section>
-
-      {/* Model Comparison Table */}
-      <section className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-5 sm:p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-semibold text-on-surface">Cross-Model Test Evaluation</h2>
-            <p className="text-xs text-on-surface-variant">
-              All models trained strictly on the {ds.train_size ?? '80%'} training partition with in-fold preprocessing and evaluated on the untouched {ds.test_size ?? '20%'} test split.
-            </p>
-          </div>
-          <span className="text-xs font-mono text-outline">Sorted by Test PR-AUC</span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs font-mono border-collapse">
-            <thead>
-              <tr className="border-b border-outline-variant/30 text-outline">
-                <th className="py-2.5 pr-4 font-medium">Model</th>
-                <th className="py-2.5 px-3 font-medium">CV PR-AUC</th>
-                <th className="py-2.5 px-3 font-medium">Precision</th>
-                <th className="py-2.5 px-3 font-medium">Recall</th>
-                <th className="py-2.5 px-3 font-medium">F1</th>
-                <th className="py-2.5 px-3 font-medium">ROC-AUC</th>
-                <th className="py-2.5 px-3 font-medium text-primary">PR-AUC</th>
-                <th className="py-2.5 pl-3 font-medium">Brier</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-outline-variant/15">
-              {(metrics.model_comparison || []).map((row) => (
-                <tr key={row.model} className="hover:bg-surface-container/60 transition-colors">
-                  <td className="py-2.5 pr-4 font-sans font-medium text-on-surface">{row.model}</td>
-                  <td className="py-2.5 px-3 text-on-surface-variant">{row.cv_pr_auc?.toFixed(3)}</td>
-                  <td className="py-2.5 px-3">{row.precision?.toFixed(3)}</td>
-                  <td className="py-2.5 px-3">{row.recall?.toFixed(3)}</td>
-                  <td className="py-2.5 px-3">{row.f1?.toFixed(3)}</td>
-                  <td className="py-2.5 px-3">{row.roc_auc?.toFixed(3)}</td>
-                  <td className="py-2.5 px-3 font-semibold text-primary">{row.pr_auc?.toFixed(3)}</td>
-                  <td className="py-2.5 pl-3 text-on-surface-variant">{row.brier_score?.toFixed(3)}</td>
-                </tr>
-              ))}
+function Calibration({ m }) {
+  const cal = m.calibration
+  const adjust = cal.prevalence_adjustment
+  const { categories: cats } = m
+  return (
+    <div className={STACK}>
+      <div className={PAIR}>
+        <CalibrationChart title="Calibration on the test set" note="Points on the dotted line mean predicted and observed rates agree." series={Object.entries(cal.test).map(([name, c]) => ({ name, points: c.points }))} />
+        <div>
+          <p className="text-sm font-medium">Calibration methods compared</p>
+          <p className="mt-0.5 text-sm leading-relaxed text-outline">On out-of-fold development predictions. Lower is better.</p>
+          <table className="mt-4 w-full text-sm">
+            <thead><tr className="border-b border-outline-variant/60 text-xs text-outline"><th scope="col" className="py-2 text-left font-medium">Method</th>{['Brier', 'Log loss', 'Calibration error'].map((h) => <th key={h} scope="col" className="pl-3 text-right font-medium">{h}</th>)}</tr></thead>
+            <tbody>{Object.entries(cal.development).map(([name, c]) => (
+              <tr key={name} className="border-b border-outline-variant/30"><th scope="row" className="py-2.5 text-left font-normal">{name}</th>
+                {[c.brier_score, c.log_loss, c.expected_calibration_error].map((v, i) => <td key={i} className="pl-3 text-right tabular-nums">{num(v)}</td>)}</tr>))}
             </tbody>
           </table>
         </div>
-      </section>
-
-      {/* Validation & Robustness Grid */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-on-surface">Imbalance Strategy (Train CV)</h3>
-          <div className="space-y-2 text-xs font-mono">
-            <div className="flex justify-between">
-              <span className="text-on-surface-variant font-sans">SMOTE (In-Fold) PR-AUC</span>
-              <span>{imb.smote_in_fold_cv_pr_auc?.toFixed(4) ?? '—'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-on-surface-variant font-sans">Class-Weighted PR-AUC</span>
-              <span>{imb.class_weighted_cv_pr_auc?.toFixed(4) ?? '—'}</span>
-            </div>
-            <div className="pt-2 border-t border-outline-variant/20 text-primary font-sans">
-              Selected: {imb.selected_strategy || '—'}
-            </div>
-          </div>
+      </div>
+      <Section title="Risk categories" intro={cats.rule}>
+        <div className="space-y-9">
+          <BarList title="Observed retraction rate in each category" format={(v) => pct(v)} max={1}
+            legend={[{ label: 'Development', color: '#5a5c6e' }, { label: 'Test', color: ACCENT }]}
+            items={cats.test.map((c, i) => ({
+              label: `${c.category}, ${c.score_min} to ${c.score_max}`,
+              bars: [['Development', cats.development[i], '#5a5c6e'], ['Test', c, ACCENT]].filter(([, r]) => r.papers).map(([name, r, color]) => ({
+                name, value: r.observed_rate, color, detail: `${r.retracted} of ${r.papers} papers, 95% interval ${pct(r.ci[0])} to ${pct(r.ci[1])}` })),
+            }))} />
+          <table className="w-full text-sm">
+            <caption className="sr-only">Test set results by category</caption>
+            <thead><tr className="border-b border-outline-variant/60 text-xs text-outline"><th scope="col" className="py-2 text-left font-medium">Category (test set)</th><th scope="col" className="pl-3 text-right font-medium">Papers</th><th scope="col" className="pl-3 text-right font-medium">Retracted</th><th scope="col" className="pl-3 text-right font-medium">Rate (95% interval)</th></tr></thead>
+            <tbody>{cats.test.map((c) => (
+              <tr key={c.category} className="border-b border-outline-variant/30"><th scope="row" className="py-2.5 text-left font-normal">{c.category}</th><td className="pl-3 text-right tabular-nums">{c.papers}</td><td className="pl-3 text-right tabular-nums">{c.retracted}</td>
+                <td className="pl-3 text-right tabular-nums">{c.papers ? `${pct(c.observed_rate)} (${pct(c.ci[0])} to ${pct(c.ci[1])})` : 'No papers'}</td></tr>))}
+            </tbody>
+          </table>
         </div>
-
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-on-surface">Temporal &amp; Journal-Group Validation</h3>
-          <div className="space-y-2 text-xs font-mono">
-            <div className="flex justify-between">
-              <span className="text-on-surface-variant font-sans">Temporal Split PR-AUC</span>
-              <span>{typeof tempVal.pr_auc === 'number' ? tempVal.pr_auc.toFixed(3) : 'Unavailable'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-on-surface-variant font-sans">Temporal ROC-AUC</span>
-              <span>{typeof tempVal.roc_auc === 'number' ? tempVal.roc_auc.toFixed(3) : 'Unavailable'}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-on-surface-variant font-sans">Journal-Group CV PR-AUC</span>
-              <span>{typeof grpVal.pr_auc === 'number' ? grpVal.pr_auc.toFixed(3) : 'Unavailable'}</span>
-            </div>
-            <div className="pt-2 border-t border-outline-variant/20 text-outline font-sans">
-              {tempVal.validation_years ? `Future cohort: ${tempVal.validation_years}` : 'Journal-grouped 5-fold CV'}
-            </div>
-          </div>
-        </div>
-
-        <div className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-5 space-y-3">
-          <h3 className="text-sm font-semibold text-on-surface">Validated Operating Bands</h3>
-          <div className="space-y-2 text-xs font-mono">
-            {(threshVal.bands || []).map((b) => (
-              <div key={b.band} className="flex items-center justify-between">
-                <span className="text-on-surface-variant font-sans">{b.band}</span>
-                <span>
-                  OOF ret:{' '}
-                  {typeof b.oof_observed_retraction_rate === 'number'
-                    ? `${(b.oof_observed_retraction_rate * 100).toFixed(1)}% (n=${b.oof_count})`
-                    : `n=${b.oof_count}`}
-                </span>
-              </div>
-            ))}
-            <div className="pt-2 border-t border-outline-variant/20 text-outline font-sans">
-              OOF optimal F1 cutoff: {threshVal.oof_optimal_f1_threshold ?? '—'}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Figures Gallery */}
-      <section className="bg-surface-container-low border border-outline-variant/30 rounded-xl p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-on-surface">Generated EDA &amp; Evaluation Plots</h2>
-            <p className="text-xs text-on-surface-variant">
-              Charts rendered directly from the executed pipeline over real data.
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {['All', 'EDA', 'Modeling', 'Evaluation'].map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCategoryFilter(cat)}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
-                  categoryFilter === cat
-                    ? 'bg-surface-container-high text-primary border border-outline-variant/50'
-                    : 'bg-surface-container text-on-surface-variant hover:text-on-surface border border-transparent'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredFigs.map((fig) => (
-            <button
-              key={fig.id}
-              type="button"
-              onClick={() => setModalFig(fig)}
-              className="group text-left bg-surface-container border border-outline-variant/30 hover:border-primary/50 rounded-xl overflow-hidden transition-colors flex flex-col"
-            >
-              <div className="relative aspect-[16/10] w-full bg-surface-container-lowest overflow-hidden">
-                <img
-                  src={`/api/figures/${fig.filename}`}
-                  alt={fig.title}
-                  loading="lazy"
-                  className="w-full h-full object-contain p-1"
-                />
-                <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded bg-surface/85 border border-outline-variant/40 text-on-surface">
-                  <Maximize2 className="w-3.5 h-3.5" />
-                </div>
-              </div>
-              <div className="p-3 border-t border-outline-variant/20 flex items-center justify-between gap-2 w-full">
-                <span className="text-xs font-medium text-on-surface truncate">{fig.title}</span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-container-high text-outline uppercase shrink-0">
-                  {fig.category}
-                </span>
-              </div>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      {/* Lightbox Modal */}
-      {modalFig && (
-        <div
-          className="fixed inset-0 z-50 bg-surface/90 backdrop-blur-sm flex items-center justify-center p-4 sm:p-8"
-          onClick={() => setModalFig(null)}
-        >
-          <div
-            className="max-w-5xl w-full bg-surface-container-low border border-outline-variant/50 rounded-xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-outline-variant/30 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-surface-container-high text-primary uppercase">
-                  {modalFig.category}
-                </span>
-                <h3 className="text-sm font-semibold text-on-surface truncate">{modalFig.title}</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalFig(null)}
-                className="p-1 text-outline hover:text-on-surface transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 bg-surface-container-lowest flex items-center justify-center max-h-[80vh] overflow-auto">
-              <img
-                src={`/api/figures/${modalFig.filename}`}
-                alt={modalFig.title}
-                className="max-w-full max-h-[72vh] object-contain"
-              />
-            </div>
-          </div>
-        </div>
+      </Section>
+      {adjust && (
+        <Section title="What scores mean outside the study" intro={`In the study, ${pct(adjust.study_rate)} of papers were retracted. Across comparable journal articles the share is about ${pct(adjust.rate, 3)}.`}>
+          <table className="w-full max-w-md text-sm">
+            <thead><tr className="border-b border-outline-variant/60 text-xs text-outline"><th scope="col" className="py-2 text-left font-medium">Score</th><th scope="col" className="text-right font-medium">Rough real-world probability</th></tr></thead>
+            <tbody>{adjust.examples.map((e) => <tr key={e.score} className="border-b border-outline-variant/30"><th scope="row" className="py-2.5 text-left font-normal">{e.score}</th><td className="text-right tabular-nums">{pct(e.adjusted_probability, 3)}</td></tr>)}</tbody>
+          </table>
+          <p className="mt-4 max-w-prose text-sm leading-relaxed text-outline">An approximation. It assumes the study’s papers resemble the wider literature, which matching only partly ensures.</p>
+        </Section>
       )}
+    </div>
+  )
+}
+
+function Validation({ m }) {
+  const diff = m.paired_differences
+  const gap = (d) => `${d.difference > 0 ? '+' : ''}${num(d.difference, 2)} (95% interval ${range(d.ci)})`
+  return (
+    <div className={STACK}>
+      <p className="max-w-prose text-sm leading-relaxed text-on-surface-variant">One split can flatter a model. These checks ask whether it still works for later papers, new journals, new authors and a separately collected sample.</p>
+      <div className={PAIR}>
+        <IntervalList title="ROC-AUC by setting" rows={m.validation} metric="roc_auc" reference={{ label: 'Guessing (0.5)', value: () => 0.5 }} />
+        <IntervalList title="PR-AUC by setting" rows={m.validation} metric="pr_auc" reference={{ label: 'Guessing (share retracted)', value: (r) => r.prevalence }} />
+      </div>
+      <div>
+        {m.validation.map((v) => (
+          <Disclosure key={v.name} title={v.name} summary={`${count(v.n)} papers`}>
+            <p className="mb-5 max-w-prose text-sm leading-relaxed text-on-surface-variant">{v.note}</p>
+            <Facts className="grid-cols-2 sm:grid-cols-4" items={[['Retracted', `${v.positives} (${pct(v.prevalence)})`], ['Precision', num(v.precision, 2)], ['Recall', num(v.recall, 2)], ['F1', num(v.f1, 2)], ['MCC', num(v.mcc, 2)], ['Brier score', num(v.brier_score)], ['ROC-AUC', range(v.ci.roc_auc)], ['PR-AUC', range(v.ci.pr_auc)]]} />
+          </Disclosure>
+        ))}
+      </div>
+      <Section title="Difference from simpler approaches" intro="PR-AUC on the same test papers. An interval that includes 0 means the difference is not established.">
+        <Facts items={[['Compared with the journal’s retraction rate alone', gap(diff.versus_journal_baseline)], ['Compared with logistic regression', m.selection.model === 'Logistic Regression' ? 'This is the selected model' : gap(diff.versus_logistic_regression)]]} />
+      </Section>
+    </div>
+  )
+}
+
+function Explainability({ m }) {
+  const x = m.explainability
+  const change = (v) => `${v > 0 ? '+' : ''}${num(v)}`
+  return (
+    <div className={STACK}>
+      <BarList title="Global feature importance" note={`Average size of each signal’s contribution over ${x.n} test papers, in ${x.unit}. ${x.method}.`} format={(v) => num(v, 2)}
+        items={x.importance.map((f) => ({ label: f.label, bars: [{ value: f.mean_abs_shap }] }))} />
+      <ShapSummary title="SHAP summary" note="Each dot is one test paper. Its position shows how far that signal moved the score." rows={x.summary} unit={x.unit} />
+      <Disclosure title="How each signal’s effect changes with its value" summary="Dependence plots">
+        <div className="grid gap-10 sm:grid-cols-2">{x.dependence.map((row) => <DependenceChart key={row.feature} row={row} unit={x.unit} />)}</div>
+      </Disclosure>
+      <Section title="What happens without a group of signals?" intro="Change in cross-validated PR-AUC when the group is removed. Values near zero mean the others can replace it.">
+        <Facts className="sm:grid-cols-3" items={m.robustness.group_ablation.map((g) => [g.removed, change(g.change)])} />
+      </Section>
+      <Notice><p>SHAP describes how the model uses its inputs. It does not show what causes retractions.</p></Notice>
+    </div>
+  )
+}
+
+function Data({ m }) {
+  const { study, external, splits, author_overlap: overlap } = m.dataset
+  const label = Object.fromEntries(m.feature_definitions.map((f) => [f.feature, f.label]))
+  const legend = [{ label: 'Not retracted', color: COOL }, { label: 'Retracted', color: WARM }]
+  const missing = Object.entries(study.missingness).filter(([, v]) => v.missing_pct > 0).sort((a, b) => b[1].missing_pct - a[1].missing_pct)
+  const shortcut = m.robustness.missingness_shortcut
+  return (
+    <div className={STACK}>
+      <Section title="How the papers are used">
+        <Facts className="sm:grid-cols-3" items={[['development', 'Development'], ['test', 'Test'], ['external', 'External']].map(([k, name]) => [name, `${count(splits[k].n)} papers, ${splits[k].positives} retracted, published ${splits[k].years}`])} />
+      </Section>
+      <BarList title="Class distribution by publication year" legend={legend} format={(v) => count(v)}
+        items={Object.entries(study.by_year).map(([year, v]) => ({ label: year, bars: [{ name: 'Not retracted', value: v.controls, color: COOL }, { name: 'Retracted', value: v.retracted, color: WARM }] }))} />
+      <div>
+        <BarList title="Missing data by class" legend={legend} max={100} format={(v) => `${v}%`} note="Large gaps between the classes could let a model cheat by noticing what is missing."
+          items={missing.map(([k, v]) => ({ label: label[k], bars: [{ name: 'Not retracted', value: v.control_pct, color: COOL }, { name: 'Retracted', value: v.retracted_pct, color: WARM }] }))} />
+        <p className="mt-5 max-w-prose text-sm leading-relaxed text-on-surface-variant">
+          A test model that sees only which values are missing reaches a cross-validated ROC-AUC of {num(shortcut.cv_roc_auc, 2)}, where 0.5 means no information. The real model never receives missingness flags.
+        </p>
+      </div>
+      <Facts items={[
+        ['Sources', m.dataset.sources.join(', ')], ['Collected', longDate(m.dataset.built_at)],
+        ['Journals in the study', count(study.journals)], ['External sample', `${count(external.papers)} papers from ${count(external.journals)} journals`],
+        ['Near-duplicate titles removed', count(m.dataset.near_duplicates_removed.development_vs_test.length + m.dataset.near_duplicates_removed.development_vs_external.length)],
+        ['Test papers sharing an author with development', `${overlap.test_papers_sharing_an_author} of ${overlap.test_papers}`],
+      ]} />
+    </div>
+  )
+}
+
+const PANELS = { models: Models, calibration: Calibration, validation: Validation, explainability: Explainability, data: Data }
+
+export default function AnalyticsView({ metrics, onRetry }) {
+  const [tab, setTab] = useState('models')
+  const heading = <h1 className="text-2xl font-semibold sm:text-3xl">Model Analytics</h1>
+  if (metrics.state === 'loading') {
+    return <div aria-busy="true">{heading}<p role="status" className="sr-only">Loading evaluation results</p><Skeleton className="mt-6 h-4 w-2/3" /><Skeleton className="mt-10 h-24 w-full" /><Skeleton className="mt-8 h-72 w-full" /></div>
+  }
+  if (metrics.state === 'error') {
+    return <div>{heading}<div className="mt-8 max-w-2xl"><Notice tone="error" title="Evaluation results are unavailable" action={<Button variant="secondary" onClick={onRetry}>Try again</Button>}><p>{metrics.message}</p></Notice></div></div>
+  }
+  const m = metrics.data
+  const Panel = PANELS[tab]
+  const { study } = m.dataset
+  return (
+    <div>
+      {heading}
+      <p className="mt-3 max-w-prose leading-relaxed text-on-surface-variant">
+        The selected model is a calibrated {m.selection.model}. On papers published after its training period it reaches a ROC-AUC
+        of {num(m.headline.roc_auc, 2)} (95% interval {range(m.headline.ci.roc_auc)}).
+      </p>
+      <dl className="mt-9 grid grid-cols-2 gap-x-8 gap-y-6 border-y border-outline-variant/50 py-6 sm:grid-cols-4">
+        {[['Study papers', count(study.papers)], ['Retracted', count(study.retracted)], ['Not retracted', count(study.controls)], ['Test papers', `${count(m.dataset.splits.test.n)} from ${m.dataset.splits.test.years}`]].map(([name, value]) => (
+          <div key={name}><dt className="text-sm text-outline">{name}</dt><dd className="mt-1 text-xl font-semibold tabular-nums">{value}</dd></div>
+        ))}
+      </dl>
+      <div className="mt-10"><Tabs tabs={TABS} active={tab} onChange={setTab} idBase="analytics" label="Analytics sections" /></div>
+      <div role="tabpanel" id="analytics-panel" aria-labelledby={`analytics-tab-${tab}`} className="pt-10"><Panel m={m} /></div>
     </div>
   )
 }
