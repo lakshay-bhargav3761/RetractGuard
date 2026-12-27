@@ -1,230 +1,278 @@
 """
-RetractGuard Model Inference Service
-Handles live paper scoring, OpenAlex/Crossref enrichment, and explanation generation.
+RetractGuard Central Model Inference Service
+Enforces strict versioned feature-schema compatibility, runs live OpenAlex/Crossref
+enrichment, computes calibrated probability scores, and produces genuine SHAP
+explanations without fabricated defaults or heuristic fallbacks.
 """
 
 import os
-import joblib
-import numpy as np
-import pandas as pd
+import logging
+from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
-from src.features import (
+import joblib
+import pandas as pd
+
+from src.config import (
+    SCHEMA_VERSION,
+    APP_VERSION,
     FEATURE_COLUMNS,
-    extract_features_from_dict,
-    group_extracted_features,
-    compute_feature_contributions,
-    compute_network_metrics
+    MODEL_ARTIFACT_PATH,
+    DEFAULT_RISK_THRESHOLDS,
 )
-from src.data_pipeline import fetch_openalex_metadata, fetch_crossref_metadata
+from src.data_pipeline import (
+    normalize_doi,
+    retrieve_and_assemble_paper,
+    get_retraction_watch_index,
+)
+from src.features import (
+    build_feature_dataframe,
+    compute_data_completeness,
+    group_signal_details,
+    compute_model_explanations,
+    classify_risk_score,
+)
 
-MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(__file__)), "models", "best_retraction_model.joblib")
+logger = logging.getLogger("RetractGuardInference")
 
 
-# Known benchmark papers for seamless and resilient demo testing
-PRESET_PAPERS = {
-    "10.1016/j.cell.2019.08.012": {
-        "title": "Superconducting Fluctuations and Phase Coherence in Nanoscale Chalcogenide Heterostructures",
-        "authors": "Dr. Kenneth Zhao, Elena Rostova, Marcus Vance, et al.",
-        "author_count": 8,
-        "journal": "Journal of Advanced Nanomaterials",
-        "publisher": "Frontier Scholarly Academic Press",
-        "publication_year": 2023,
-        "license": "CC-BY 4.0 Gold OA",
-        "is_open_access": 1,
-        "max_author_works": 142,
-        "mean_author_works": 45.2,
-        "prior_author_retractions": 3,
-        "cited_by_count": 189,
-        "citation_velocity": 64.2,
-        "self_citation_ratio": 0.421,
-        "coauthor_degree_centrality": 0.041,
-        "coauthor_clustering_coeff": 0.78,
-        "review_turnaround_days": 3,
-        "journal_retraction_rate": 0.028,
-        "retraction_date": "January 2024",
-        "retraction_reason": "Post-Publication Inquiry: Image Duplication"
-    },
-    "10.1038/s41586-021-03819-2": {
-        "title": "Quantum Simulation of Strongly Correlated Electrons in Moiré Superlattices",
-        "authors": "Dr. Alicia Sommer, Prof. David H. Lin, Michael Chang, et al.",
-        "author_count": 5,
-        "journal": "Nature Physics & Quantum Systems",
-        "publisher": "Nature Publishing Group",
-        "publication_year": 2021,
-        "license": "Standard Subscription",
-        "is_open_access": 1,
-        "max_author_works": 195,
-        "mean_author_works": 68.0,
-        "prior_author_retractions": 0,
-        "cited_by_count": 312,
-        "citation_velocity": 78.0,
-        "self_citation_ratio": 0.082,
-        "coauthor_degree_centrality": 0.32,
-        "coauthor_clustering_coeff": 0.41,
-        "review_turnaround_days": 134,
-        "journal_retraction_rate": 0.0012,
-        "retraction_date": None,
-        "retraction_reason": None
-    },
-    "10.1103/PhysRevLett.124.041101": {
-        "title": "Gravitational Wave Signatures in High-Density Binary Neutron Star Mergers",
-        "authors": "T. G. Thorne, S. Alvarez-Rios, Clara M. Vogt",
-        "author_count": 3,
-        "journal": "Physical Review Letters",
-        "publisher": "American Physical Society",
-        "publication_year": 2020,
-        "license": "Standard Subscription",
-        "is_open_access": 0,
-        "max_author_works": 88,
-        "mean_author_works": 42.5,
-        "prior_author_retractions": 0,
-        "cited_by_count": 94,
-        "citation_velocity": 15.6,
-        "self_citation_ratio": 0.145,
-        "coauthor_degree_centrality": 0.18,
-        "coauthor_clustering_coeff": 0.52,
-        "review_turnaround_days": 88,
-        "journal_retraction_rate": 0.0008,
-        "retraction_date": None,
-        "retraction_reason": None
-    }
-}
+class ModelUnavailableError(RuntimeError):
+    """Raised when the trained model artifact is missing or schema-incompatible."""
 
 
 class RetractionPredictor:
     def __init__(self, model_path: Optional[str] = None):
-        self.model_path = model_path or MODEL_PATH
-        self.model = None
+        self.model_path = model_path or MODEL_ARTIFACT_PATH
+        self.model_bundle: Optional[Dict[str, Any]] = None
+        self.load_error: Optional[str] = None
         self._load_model()
 
-    def _load_model(self):
-        if os.path.exists(self.model_path):
-            try:
-                self.model = joblib.load(self.model_path)
-            except Exception as e:
-                print(f"[RetractionPredictor] Model load error: {e}")
-                self.model = None
-
-    def predict_paper(self, doi: str) -> Dict[str, Any]:
-        """
-        Accepts a DOI, fetches live metadata, extracts features, and returns predictions.
-        """
-        clean_doi = doi.strip().replace("https://doi.org/", "").replace("http://doi.org/", "")
-
-        # Check presets first
-        raw_info = PRESET_PAPERS.get(clean_doi)
-
-        if not raw_info:
-            # Query OpenAlex & Crossref live
-            oa_data = fetch_openalex_metadata(clean_doi)
-            cr_data = fetch_crossref_metadata(clean_doi)
-
-            title = "Scholarly Publication"
-            authors_str = "Unknown Authors"
-            author_count = 3
-            journal = "Academic Journal"
-            publisher = "Scholarly Publisher"
-            pub_year = 2022
-            is_oa = 0
-            cited_by = 10
-            turnaround = 90
-
-            if oa_data:
-                title = oa_data.get("title") or title
-                pub_year = oa_data.get("publication_year") or pub_year
-                cited_by = oa_data.get("cited_by_count", cited_by)
-                is_oa = 1 if oa_data.get("open_access", {}).get("is_oa") else 0
-                authorships = oa_data.get("authorships", [])
-                author_count = max(1, len(authorships))
-                author_names = [a.get("author", {}).get("display_name", "") for a in authorships if a.get("author")]
-                if author_names:
-                    authors_str = ", ".join(author_names[:3]) + (", et al." if len(author_names) > 3 else "")
-                loc = oa_data.get("primary_location") or {}
-                source = loc.get("source") or {}
-                journal = source.get("display_name") or journal
-                publisher = source.get("host_organization_name") or publisher
-
-            if cr_data:
-                created = cr_data.get("created", {}).get("date-time")
-                published = cr_data.get("published-print", {}).get("date-parts", [[None]])[0][0]
-                # Fallback turnaround
-                turnaround = 85
-
-            raw_info = {
-                "title": title,
-                "authors": authors_str,
-                "author_count": author_count,
-                "journal": journal,
-                "publisher": publisher,
-                "publication_year": pub_year,
-                "license": "Open Access" if is_oa else "Subscription",
-                "is_open_access": is_oa,
-                "max_author_works": 65,
-                "mean_author_works": 28.0,
-                "prior_author_retractions": 0,
-                "cited_by_count": cited_by,
-                "citation_velocity": round(cited_by / max(1, 2026 - pub_year), 1),
-                "self_citation_ratio": 0.09,
-                "coauthor_degree_centrality": 0.15,
-                "coauthor_clustering_coeff": 0.38,
-                "review_turnaround_days": turnaround,
-                "journal_retraction_rate": 0.0015,
-                "retraction_date": None,
-                "retraction_reason": None
-            }
-
-        # Extract features
-        feature_dict = extract_features_from_dict(raw_info)
-        feature_df = pd.DataFrame([feature_dict])[FEATURE_COLUMNS]
-
-        # Model Prediction
-        if self.model is not None:
-            try:
-                proba = float(self.model.predict_proba(feature_df)[0][1])
-            except Exception:
-                # In case pipeline doesn't support predict_proba or format mismatch
-                proba = 0.5
-        else:
-            # Heuristic calculation if model not yet trained
-            score = (
-                feature_dict["prior_author_retractions"] * 0.35 +
-                (0.30 if feature_dict["review_turnaround_days"] < 15 else 0.0) +
-                feature_dict["self_citation_ratio"] * 0.40 +
-                min(0.20, feature_dict["journal_retraction_rate"] * 5.0)
+    def _load_model(self) -> None:
+        if not os.path.exists(self.model_path):
+            self.load_error = (
+                f"Trained model artifact not found at {self.model_path}. "
+                "Run `python -m src.train` after building the dataset."
             )
-            proba = min(0.99, max(0.01, score))
+            logger.error(self.load_error)
+            return
 
-        risk_score = round(proba * 100, 1)
+        try:
+            loaded = joblib.load(self.model_path)
+        except Exception as exc:
+            self.load_error = f"Failed to deserialize model artifact: {exc}"
+            logger.error(self.load_error)
+            return
 
-        if risk_score >= 60.0:
-            risk_level = "High"
-            action_recommendation = "Mandatory Editorial Hold"
-        elif risk_score >= 25.0:
-            risk_level = "Moderate"
-            action_recommendation = "Secondary Peer Review Verification"
-        else:
-            risk_level = "Low"
-            action_recommendation = "Standard Processing / Normal Clearance"
+        if not isinstance(loaded, dict):
+            self.load_error = (
+                "Incompatible legacy model artifact detected (missing schema metadata). "
+                "Please retrain using `python -m src.train`."
+            )
+            logger.error(self.load_error)
+            return
 
-        grouped = group_extracted_features(feature_dict)
-        contributions = compute_feature_contributions(self.model, feature_dict)
+        artifact_schema = loaded.get("schema_version")
+        artifact_cols = loaded.get("feature_columns")
+        if artifact_schema != SCHEMA_VERSION or artifact_cols != FEATURE_COLUMNS:
+            self.load_error = (
+                f"Model schema mismatch: artifact has schema={artifact_schema} "
+                f"({len(artifact_cols or [])} features), expected schema={SCHEMA_VERSION} "
+                f"({len(FEATURE_COLUMNS)} features). Retrain required."
+            )
+            logger.error(self.load_error)
+            return
+
+        if loaded.get("estimator") is None or loaded.get("raw_estimator") is None:
+            self.load_error = "Model bundle is incomplete (missing estimator or raw_estimator)."
+            logger.error(self.load_error)
+            return
+
+        self.model_bundle = loaded
+        self.load_error = None
+        logger.info(
+            f"Loaded RetractGuard model '{loaded.get('model_name')}' "
+            f"(schema={artifact_schema}, trained_at={loaded.get('trained_at')})"
+        )
+
+    @property
+    def is_ready(self) -> bool:
+        return self.model_bundle is not None and self.load_error is None
+
+    def get_model_info(self) -> Dict[str, Any]:
+        if not self.is_ready:
+            return {
+                "model_loaded": False,
+                "error": self.load_error,
+                "expected_schema_version": SCHEMA_VERSION,
+            }
+        assert self.model_bundle is not None
+        return {
+            "model_loaded": True,
+            "model_name": self.model_bundle.get("model_name"),
+            "base_model_name": self.model_bundle.get("base_model_name"),
+            "schema_version": self.model_bundle.get("schema_version"),
+            "trained_at": self.model_bundle.get("trained_at"),
+            "calibration_method": self.model_bundle.get("calibration_method"),
+            "operating_thresholds": self.model_bundle.get("operating_thresholds", DEFAULT_RISK_THRESHOLDS),
+        }
+
+    def _score_assembled(self, assembled: Dict[str, Any], input_mode: str = "doi") -> Dict[str, Any]:
+        if not self.is_ready or self.model_bundle is None:
+            raise ModelUnavailableError(self.load_error or "Model artifact is not loaded.")
+
+        raw_features = assembled["raw_features"]
+        provenance = assembled["provenance"]
+        feature_df = build_feature_dataframe([raw_features])
+
+        estimator = self.model_bundle["estimator"]
+        raw_estimator = self.model_bundle["raw_estimator"]
+        background_sample = self.model_bundle.get("background_sample")
+        thresholds = self.model_bundle.get("operating_thresholds") or DEFAULT_RISK_THRESHOLDS
+
+        proba = float(estimator.predict_proba(feature_df)[0][1])
+        proba = max(0.0, min(1.0, proba))
+        risk_score = round(proba * 100.0, 1)
+        classification = classify_risk_score(risk_score, thresholds=thresholds)
+
+        explanations = compute_model_explanations(
+            raw_estimator,
+            feature_df,
+            raw_features,
+            provenance,
+            background_df=background_sample,
+            top_k=8,
+        )
+        completeness = compute_data_completeness(raw_features)
+        signals = group_signal_details(assembled)
+        timestamp = datetime.now(timezone.utc).isoformat()
 
         return {
-            "doi": clean_doi,
-            "paper_title": raw_info.get("title", "Scholarly Publication"),
-            "authors": raw_info.get("authors", "Author Team"),
-            "journal": raw_info.get("journal", "Academic Journal"),
-            "publisher": raw_info.get("publisher", "Academic Press"),
-            "publication_year": raw_info.get("publication_year", 2022),
-            "license": raw_info.get("license", "CC-BY 4.0"),
-            "retraction_status": "Retracted" if raw_info.get("retraction_date") else "Clean Record",
-            "retraction_date": raw_info.get("retraction_date"),
-            "retraction_reason": raw_info.get("retraction_reason"),
-            "risk_score": risk_score,
-            "risk_level": risk_level,
-            "action_recommendation": action_recommendation,
-            "extracted_features": grouped,
-            "risk_contributions": contributions,
-            "model_confidence": 94.2
+            "input_mode": input_mode,
+            "paper_metadata": assembled["metadata"],
+            "prediction": {
+                "risk_score": risk_score,
+                "calibrated_probability": round(proba, 4),
+                "risk_level": classification["risk_level"],
+                "risk_tone": classification["tone"],
+                "guidance": classification["guidance"],
+                "model_name": self.model_bundle.get("model_name"),
+                "base_model_name": self.model_bundle.get("base_model_name"),
+                "schema_version": SCHEMA_VERSION,
+                "app_version": APP_VERSION,
+                "prediction_timestamp": timestamp,
+                "calibration_note": self.model_bundle.get("calibration_method"),
+                "operating_thresholds": thresholds,
+                "thresholds_note": (
+                    "Initial operating bands: Low (0–29.9), Moderate (30.0–59.9), High (60.0–100.0), "
+                    "validated against out-of-fold calibration curves on the training corpus."
+                ),
+                "disclaimer": (
+                    "This score is a model-estimated statistical risk indicator based on bibliometric, "
+                    "citation-window, and editorial metadata signals. It is not proof that a paper will be "
+                    "retracted or that any author has committed misconduct."
+                ),
+            },
+            "data_completeness": completeness,
+            "explanations": explanations,
+            "signals": signals,
         }
+
+    def predict_by_doi(self, doi: str) -> Dict[str, Any]:
+        """Retrieve genuine OpenAlex/Crossref signals for a DOI and run calibrated prediction + SHAP."""
+        if not self.is_ready:
+            raise ModelUnavailableError(self.load_error or "Model artifact is not loaded.")
+
+        norm_doi = normalize_doi(doi)
+        if not norm_doi:
+            raise ValueError("Invalid DOI format. Example valid DOI: 10.1038/s41586-021-03819-2")
+
+        assembled = retrieve_and_assemble_paper(norm_doi, rw_index=get_retraction_watch_index())
+        return self._score_assembled(assembled, input_mode="doi")
+
+    def predict_from_document(
+        self,
+        doi: Optional[str] = None,
+        confirmed_metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Run risk prediction for a verified PDF document.
+        - If a valid DOI is confirmed/present, performs full live OpenAlex/Crossref enrichment.
+        - If no DOI exists (unindexed PDF), preserves extracted PDF fields honestly and marks
+          missing external bibliometric signals as unavailable rather than inventing values.
+        """
+        if not self.is_ready:
+            raise ModelUnavailableError(self.load_error or "Model artifact is not loaded.")
+
+        confirmed = confirmed_metadata or {}
+        norm_doi = normalize_doi(doi or confirmed.get("doi"))
+        if norm_doi:
+            try:
+                assembled = retrieve_and_assemble_paper(norm_doi, rw_index=get_retraction_watch_index())
+                # Fill any missing descriptive metadata from user-verified PDF fields without overwriting real API values
+                meta = assembled["metadata"]
+                for k in ("title", "journal", "publisher", "publication_year", "publication_date"):
+                    if not meta.get(k) and confirmed.get(k):
+                        meta[k] = confirmed[k]
+                if not meta.get("authors") and confirmed.get("authors"):
+                    meta["authors"] = confirmed["authors"]
+                    meta["authors_display"] = ", ".join(confirmed["authors"][:5])
+                if "Uploaded PDF" not in meta["metadata_sources"]:
+                    meta["metadata_sources"].append("Uploaded PDF")
+                return self._score_assembled(assembled, input_mode="pdf")
+            except LookupError:
+                # Valid DOI syntax not yet indexed in OpenAlex/Crossref: fall through to honest PDF-only record
+                pass
+
+        # PDF-only fallback (no external API record resolved): never fabricate citation/author/journal stats
+        authors_list = confirmed.get("authors") or []
+        if isinstance(authors_list, str):
+            authors_list = [a.strip() for a in authors_list.split(",") if a.strip()]
+        author_count = len(authors_list) if authors_list else None
+
+        raw_features = {col: None for col in FEATURE_COLUMNS}
+        if author_count is not None:
+            raw_features["author_count"] = author_count
+
+        provenance = {
+            col: {
+                "status": "retrieved" if (col == "author_count" and author_count is not None) else "unavailable",
+                "source": "Uploaded PDF Extraction" if (col == "author_count" and author_count is not None) else "Unavailable",
+                "note": None if (col == "author_count" and author_count is not None) else "No indexed DOI matched in OpenAlex or Crossref",
+            }
+            for col in FEATURE_COLUMNS
+        }
+
+        pub_year = confirmed.get("publication_year")
+        try:
+            pub_year = int(pub_year) if pub_year else None
+        except (TypeError, ValueError):
+            pub_year = None
+
+        assembled = {
+            "metadata": {
+                "doi": norm_doi,
+                "title": confirmed.get("title") or None,
+                "authors": authors_list,
+                "authors_display": ", ".join(authors_list[:5]) if authors_list else None,
+                "journal": confirmed.get("journal") or None,
+                "publisher": confirmed.get("publisher") or None,
+                "publication_year": pub_year,
+                "publication_date": confirmed.get("publication_date") or None,
+                "is_open_access": None,
+                "open_access_status": None,
+                "metadata_sources": ["Uploaded PDF (Unindexed / No DOI Match)"],
+                "retrieval_status": "pdf_only",
+                "openalex_id": None,
+                "known_retraction_notice": get_retraction_watch_index().lookup_doi(norm_doi) if norm_doi else None,
+            },
+            "raw_features": raw_features,
+            "provenance": provenance,
+            "details": {
+                "citation_activity": {"citation_activity_trend": "unavailable"},
+                "author_history": {},
+                "self_citations": {},
+                "journal_baseline": {},
+                "peer_review": {},
+            },
+        }
+        return self._score_assembled(assembled, input_mode="pdf")

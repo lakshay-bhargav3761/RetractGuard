@@ -1,167 +1,523 @@
 {
+  "schema_version": "3.0.0",
+  "generated_at": "2026-12-23T18:48:36.633389+00:00",
+  "dataset_summary": {
+    "total_papers": 257,
+    "retracted_papers": 65,
+    "control_papers": 192,
+    "train_size": 205,
+    "test_size": 52,
+    "class_imbalance_ratio": "1 : 2.94",
+    "positive_source": "Retraction Watch Database (data/retractions.csv)",
+    "control_source": "Crossref (Journal ISSN + Year Matched) & EuropePMC (Field + Year Matched)",
+    "asymmetric_quota_masked_features": [
+      "prior_author_retractions",
+      "coauthor_degree_centrality",
+      "coauthor_clustering_coeff"
+    ],
+    "missingness": {
+      "author_count": {
+        "missing_count": 0,
+        "missing_pct": 0.0
+      },
+      "max_author_works": {
+        "missing_count": 3,
+        "missing_pct": 1.2
+      },
+      "mean_author_works": {
+        "missing_count": 3,
+        "missing_pct": 1.2
+      },
+      "prior_author_retractions": {
+        "missing_count": 193,
+        "missing_pct": 75.1
+      },
+      "cited_by_count": {
+        "missing_count": 0,
+        "missing_pct": 0.0
+      },
+      "recent_citations_12m": {
+        "missing_count": 4,
+        "missing_pct": 1.6
+      },
+      "prior_citations_12m": {
+        "missing_count": 4,
+        "missing_pct": 1.6
+      },
+      "citation_activity_delta": {
+        "missing_count": 4,
+        "missing_pct": 1.6
+      },
+      "self_citation_ratio": {
+        "missing_count": 16,
+        "missing_pct": 6.2
+      },
+      "coauthor_degree_centrality": {
+        "missing_count": 193,
+        "missing_pct": 75.1
+      },
+      "coauthor_clustering_coeff": {
+        "missing_count": 193,
+        "missing_pct": 75.1
+      },
+      "journal_retraction_rate": {
+        "missing_count": 3,
+        "missing_pct": 1.2
+      },
+      "review_turnaround_days": {
+        "missing_count": 192,
+        "missing_pct": 74.7
+      },
+      "is_open_access": {
+        "missing_count": 0,
+        "missing_pct": 0.0
+      }
+    }
+  },
   "kpis": {
-    "best_model": "Tuned XGBoost (PR-AUC Optimized)",
-    "pr_auc": 1.0,
-    "roc_auc": 1.0,
-    "f1_score": 0.963,
-    "class_imbalance_ratio": "1 : 5.7"
+    "best_model": "Calibrated XGBoost (Tuned & Regularized)",
+    "selection_criterion": "5-Fold Stratified CV PR-AUC (Training Set)",
+    "pr_auc": 0.4984,
+    "roc_auc": 0.7554,
+    "f1_score": 0.64,
+    "brier_score": 0.1639,
+    "class_imbalance_ratio": "1 : 2.94"
+  },
+  "calibration": {
+    "method": "Sigmoid (Platt Scaling) via 5-Fold Stratified CV on Training Set",
+    "oof_metrics": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "roc_auc": 0.7012,
+      "pr_auc": 0.408,
+      "brier_score": 0.1735
+    },
+    "test_metrics": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "roc_auc": 0.7554,
+      "pr_auc": 0.4984,
+      "brier_score": 0.1639
+    },
+    "uncalibrated_test_brier": 0.1652,
+    "calibrated_test_brier": 0.1639
+  },
+  "threshold_validation": {
+    "operating_thresholds": {
+      "low_max": 29.9,
+      "moderate_max": 59.9,
+      "high_min": 60.0
+    },
+    "oof_optimal_f1_threshold": 0.5201,
+    "bands": [
+      {
+        "band": "Low (0-29)",
+        "oof_count": 139,
+        "oof_observed_retraction_rate": 0.1655,
+        "test_count": 40,
+        "test_observed_retraction_rate": 0.175
+      },
+      {
+        "band": "Moderate (30-59)",
+        "oof_count": 66,
+        "oof_observed_retraction_rate": 0.4394,
+        "test_count": 12,
+        "test_observed_retraction_rate": 0.5
+      },
+      {
+        "band": "High (60-100)",
+        "oof_count": 0,
+        "oof_observed_retraction_rate": null,
+        "test_count": 0,
+        "test_observed_retraction_rate": null
+      }
+    ],
+    "cutoffs": {
+      "cutoff_30": {
+        "oof": {
+          "precision": 0.4394,
+          "recall": 0.5577,
+          "f1": 0.4915,
+          "roc_auc": 0.7012,
+          "pr_auc": 0.408,
+          "brier_score": 0.1735
+        },
+        "test": {
+          "precision": 0.5,
+          "recall": 0.4615,
+          "f1": 0.48,
+          "roc_auc": 0.7554,
+          "pr_auc": 0.4984,
+          "brier_score": 0.1639
+        }
+      },
+      "cutoff_50": {
+        "oof": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "roc_auc": 0.7012,
+          "pr_auc": 0.408,
+          "brier_score": 0.1735
+        },
+        "test": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "roc_auc": 0.7554,
+          "pr_auc": 0.4984,
+          "brier_score": 0.1639
+        }
+      },
+      "cutoff_60": {
+        "oof": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "roc_auc": 0.7012,
+          "pr_auc": 0.408,
+          "brier_score": 0.1735
+        },
+        "test": {
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0,
+          "roc_auc": 0.7554,
+          "pr_auc": 0.4984,
+          "brier_score": 0.1639
+        }
+      }
+    }
+  },
+  "imbalance_comparison": {
+    "smote_in_fold_cv_pr_auc": 0.3934,
+    "smote_in_fold_cv_roc_auc": 0.7004,
+    "class_weighted_cv_pr_auc": 0.4166,
+    "class_weighted_cv_roc_auc": 0.6865,
+    "selected_strategy": "Class-Weighted (scale_pos_weight)"
+  },
+  "temporal_validation": {
+    "train_years": "<= 2020 (n=136, pos=34)",
+    "validation_years": "> 2020 (n=121, pos=31)",
+    "precision": 0.0,
+    "recall": 0.0,
+    "f1": 0.0,
+    "roc_auc": 0.7588,
+    "pr_auc": 0.6053,
+    "brier_score": 0.1734
+  },
+  "group_cv_validation": {
+    "grouping_variable": "Journal",
+    "n_splits": 5,
+    "unique_journals_in_train": 77,
+    "precision": 0.4211,
+    "recall": 0.4615,
+    "f1": 0.4404,
+    "roc_auc": 0.7008,
+    "pr_auc": 0.4158,
+    "brier_score": 0.196
+  },
+  "xgb_best_params": {
+    "subsample": 1.0,
+    "reg_lambda": 1.0,
+    "reg_alpha": 1.0,
+    "n_estimators": 160,
+    "min_child_weight": 3,
+    "max_depth": 2,
+    "learning_rate": 0.08,
+    "gamma": 0.1,
+    "colsample_bytree": 1.0
   },
   "model_comparison": [
     {
-      "model": "Logistic Regression (Unregularized)",
-      "precision": 1.0,
-      "recall": 0.929,
-      "f1": 0.963,
-      "roc_auc": 1.0,
-      "pr_auc": 1.0
-    },
-    {
-      "model": "Logistic Regression (L1 Lasso)",
-      "precision": 0.933,
-      "recall": 1.0,
-      "f1": 0.966,
-      "roc_auc": 1.0,
-      "pr_auc": 1.0
-    },
-    {
-      "model": "Logistic Regression (L2 Ridge)",
-      "precision": 1.0,
-      "recall": 0.929,
-      "f1": 0.963,
-      "roc_auc": 1.0,
-      "pr_auc": 1.0
-    },
-    {
       "model": "Random Forest (Bagging)",
-      "precision": 0.933,
-      "recall": 1.0,
-      "f1": 0.966,
-      "roc_auc": 1.0,
-      "pr_auc": 1.0
+      "cv_pr_auc": 0.3623,
+      "cv_roc_auc": 0.6461,
+      "precision": 0.3448,
+      "recall": 0.7692,
+      "f1": 0.4762,
+      "roc_auc": 0.7495,
+      "pr_auc": 0.5698,
+      "brier_score": 0.1656,
+      "oof_threshold": 0.3085,
+      "f1_at_0_50": 0.4348
     },
     {
-      "model": "Soft Stacking Ensemble",
-      "precision": 1.0,
-      "recall": 1.0,
-      "f1": 1.0,
-      "roc_auc": 1.0,
-      "pr_auc": 1.0
+      "model": "Soft Voting Ensemble",
+      "cv_pr_auc": 0.4016,
+      "cv_roc_auc": 0.6922,
+      "precision": 0.4375,
+      "recall": 0.5385,
+      "f1": 0.4828,
+      "roc_auc": 0.7535,
+      "pr_auc": 0.5561,
+      "brier_score": 0.1712,
+      "oof_threshold": 0.4415,
+      "f1_at_0_50": 0.5
+    },
+    {
+      "model": "Stacking Ensemble (Meta-Learner)",
+      "cv_pr_auc": 0.4024,
+      "cv_roc_auc": 0.6851,
+      "precision": 0.5333,
+      "recall": 0.6154,
+      "f1": 0.5714,
+      "roc_auc": 0.7613,
+      "pr_auc": 0.523,
+      "brier_score": 0.202,
+      "oof_threshold": 0.5269,
+      "f1_at_0_50": 0.5625
+    },
+    {
+      "model": "XGBoost (Default)",
+      "cv_pr_auc": 0.371,
+      "cv_roc_auc": 0.6547,
+      "precision": 0.6154,
+      "recall": 0.6154,
+      "f1": 0.6154,
+      "roc_auc": 0.7673,
+      "pr_auc": 0.5174,
+      "brier_score": 0.1711,
+      "oof_threshold": 0.4186,
+      "f1_at_0_50": 0.4348
     },
     {
       "model": "XGBoost (Tuned & Regularized)",
-      "precision": 0.933,
-      "recall": 1.0,
-      "f1": 0.966,
-      "roc_auc": 1.0,
-      "pr_auc": 1.0
+      "cv_pr_auc": 0.4404,
+      "cv_roc_auc": 0.7005,
+      "precision": 0.6667,
+      "recall": 0.6154,
+      "f1": 0.64,
+      "roc_auc": 0.7594,
+      "pr_auc": 0.5112,
+      "brier_score": 0.1652,
+      "oof_threshold": 0.5201,
+      "f1_at_0_50": 0.64
     },
     {
-      "model": "Decision Tree (Regularized)",
-      "precision": 0.875,
-      "recall": 1.0,
-      "f1": 0.933,
-      "roc_auc": 0.992,
-      "pr_auc": 0.92
+      "model": "Logistic Regression (Unregularized)",
+      "cv_pr_auc": 0.4448,
+      "cv_roc_auc": 0.6998,
+      "precision": 0.3077,
+      "recall": 0.3077,
+      "f1": 0.3077,
+      "roc_auc": 0.6963,
+      "pr_auc": 0.4825,
+      "brier_score": 0.1997,
+      "oof_threshold": 0.549,
+      "f1_at_0_50": 0.3571
+    },
+    {
+      "model": "Logistic Regression (L1 Lasso)",
+      "cv_pr_auc": 0.3955,
+      "cv_roc_auc": 0.6525,
+      "precision": 0.3077,
+      "recall": 0.3077,
+      "f1": 0.3077,
+      "roc_auc": 0.6667,
+      "pr_auc": 0.4691,
+      "brier_score": 0.2072,
+      "oof_threshold": 0.5061,
+      "f1_at_0_50": 0.3077
+    },
+    {
+      "model": "Logistic Regression (L2 Ridge)",
+      "cv_pr_auc": 0.3673,
+      "cv_roc_auc": 0.6258,
+      "precision": 0.2308,
+      "recall": 0.2308,
+      "f1": 0.2308,
+      "roc_auc": 0.6193,
+      "pr_auc": 0.4176,
+      "brier_score": 0.2178,
+      "oof_threshold": 0.516,
+      "f1_at_0_50": 0.2963
+    },
+    {
+      "model": "Decision Tree (Pruned & Regularized)",
+      "cv_pr_auc": 0.3415,
+      "cv_roc_auc": 0.616,
+      "precision": 0.3704,
+      "recall": 0.7692,
+      "f1": 0.5,
+      "roc_auc": 0.7002,
+      "pr_auc": 0.3988,
+      "brier_score": 0.2174,
+      "oof_threshold": 0.244,
+      "f1_at_0_50": 0.5128
     },
     {
       "model": "Decision Tree (Unpruned)",
-      "precision": 0.778,
+      "cv_pr_auc": 0.2826,
+      "cv_roc_auc": 0.5558,
+      "precision": 0.25,
       "recall": 1.0,
-      "f1": 0.875,
-      "roc_auc": 0.974,
-      "pr_auc": 0.778
+      "f1": 0.4,
+      "roc_auc": 0.6154,
+      "pr_auc": 0.3287,
+      "brier_score": 0.2692,
+      "oof_threshold": 0.0,
+      "f1_at_0_50": 0.4167
     }
   ],
   "feature_importances": [
     {
-      "feature": "review_turnaround_days",
-      "importance": 0.3444
-    },
-    {
-      "feature": "journal_retraction_rate",
-      "importance": 0.2243
-    },
-    {
-      "feature": "prior_author_retractions",
-      "importance": 0.134
-    },
-    {
-      "feature": "coauthor_clustering_coeff",
-      "importance": 0.0835
+      "feature": "cited_by_count",
+      "label": "Cumulative Total Citations",
+      "importance": 0.24799999594688416,
+      "mean_abs_shap": 0.826200008392334
     },
     {
       "feature": "self_citation_ratio",
-      "importance": 0.0559
+      "label": "Self-Citation Ratio",
+      "importance": 0.15839999914169312,
+      "mean_abs_shap": 0.5275999903678894
     },
     {
-      "feature": "author_count",
-      "importance": 0.0308
-    },
-    {
-      "feature": "citation_velocity",
-      "importance": 0.0305
-    },
-    {
-      "feature": "cited_by_count",
-      "importance": 0.0274
-    },
-    {
-      "feature": "mean_author_works",
-      "importance": 0.0255
-    },
-    {
-      "feature": "coauthor_degree_centrality",
-      "importance": 0.0215
-    },
-    {
-      "feature": "max_author_works",
-      "importance": 0.0165
+      "feature": "recent_citations_12m",
+      "label": "Observed Citations (Latest 12 Months)",
+      "importance": 0.15530000627040863,
+      "mean_abs_shap": 0.517300009727478
     },
     {
       "feature": "is_open_access",
-      "importance": 0.0055
+      "label": "Open Access Status",
+      "importance": 0.1216999962925911,
+      "mean_abs_shap": 0.40549999475479126
+    },
+    {
+      "feature": "author_count",
+      "label": "Author Count",
+      "importance": 0.07890000194311142,
+      "mean_abs_shap": 0.262800008058548
+    },
+    {
+      "feature": "mean_author_works",
+      "label": "Mean Prior Author Publications",
+      "importance": 0.06809999793767929,
+      "mean_abs_shap": 0.22689999639987946
+    },
+    {
+      "feature": "max_author_works",
+      "label": "Max Prior Author Publications",
+      "importance": 0.05719999969005585,
+      "mean_abs_shap": 0.19040000438690186
+    },
+    {
+      "feature": "review_turnaround_days",
+      "label": "Verified Peer-Review Turnaround",
+      "importance": 0.053599998354911804,
+      "mean_abs_shap": 0.1784999966621399
+    },
+    {
+      "feature": "journal_retraction_rate",
+      "label": "Historical Journal Retraction Frequency",
+      "importance": 0.028699999675154686,
+      "mean_abs_shap": 0.09560000151395798
+    },
+    {
+      "feature": "prior_citations_12m",
+      "label": "Observed Citations (Preceding 12 Months)",
+      "importance": 0.02019999921321869,
+      "mean_abs_shap": 0.06729999929666519
+    },
+    {
+      "feature": "citation_activity_delta",
+      "label": "12-Month Citation Activity Change",
+      "importance": 0.009999999776482582,
+      "mean_abs_shap": 0.0333000011742115
+    },
+    {
+      "feature": "coauthor_clustering_coeff",
+      "label": "Co-Author Clustering Coefficient",
+      "importance": 0.0,
+      "mean_abs_shap": 0.0
+    },
+    {
+      "feature": "prior_author_retractions",
+      "label": "Verified Prior Author Retractions",
+      "importance": 0.0,
+      "mean_abs_shap": 0.0
+    },
+    {
+      "feature": "coauthor_degree_centrality",
+      "label": "Co-Author Network Centrality",
+      "importance": 0.0,
+      "mean_abs_shap": 0.0
     }
   ],
   "figures": [
     {
       "id": "class_dist",
-      "title": "Class Imbalance Distribution",
+      "title": "Corpus Class Distribution",
       "filename": "class_distribution.png",
       "category": "EDA"
     },
     {
+      "id": "reasons_bar",
+      "title": "Top Retraction Watch Reason Categories",
+      "filename": "retraction_reasons_barchart.png",
+      "category": "EDA"
+    },
+    {
+      "id": "ret_years",
+      "title": "Matched Corpus by Publication Year",
+      "filename": "retractions_by_year.png",
+      "category": "EDA"
+    },
+    {
+      "id": "missing_vals",
+      "title": "Real-Data Missingness Analysis",
+      "filename": "missing_values_analysis.png",
+      "category": "EDA"
+    },
+    {
       "id": "turnaround_box",
-      "title": "Peer-Review Turnaround by Retraction Status",
+      "title": "Verified Peer-Review Turnaround Distribution",
       "filename": "review_turnaround_boxplot.png",
       "category": "EDA"
     },
     {
-      "id": "citation_vel",
-      "title": "Citation Velocity Dynamics Comparison",
-      "filename": "citation_velocity_comparison.png",
+      "id": "citation_act",
+      "title": "Observed 12-Month Citation Activity Comparison",
+      "filename": "citation_activity_comparison.png",
       "category": "EDA"
     },
     {
       "id": "corr_heatmap",
-      "title": "Feature Correlation Heatmap",
+      "title": "Feature Correlation Matrix",
       "filename": "feature_correlation_heatmap.png",
       "category": "EDA"
     },
     {
+      "id": "shrinkage_path",
+      "title": "L1 vs L2 Regularization Shrinkage Paths",
+      "filename": "coefficient_shrinkage.png",
+      "category": "Modeling"
+    },
+    {
       "id": "pr_roc_curves",
-      "title": "PR-AUC and ROC-AUC Cross-Model Curves",
+      "title": "Precision-Recall & ROC Curves",
       "filename": "pr_roc_curves.png",
       "category": "Evaluation"
     },
     {
       "id": "confusion_matrices",
-      "title": "Confusion Matrices & Error Analysis",
+      "title": "Untouched Test Set Confusion Matrices",
       "filename": "confusion_matrices.png",
       "category": "Evaluation"
     },
     {
+      "id": "calibration_curve",
+      "title": "Probability Calibration Reliability Curve",
+      "filename": "calibration_curve.png",
+      "category": "Evaluation"
+    },
+    {
       "id": "feature_importance",
-      "title": "Ensemble Feature Importance (SHAP/Gain)",
+      "title": "Global SHAP Feature Importance",
       "filename": "feature_importance.png",
       "category": "Evaluation"
     }

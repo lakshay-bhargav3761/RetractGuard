@@ -1,16 +1,23 @@
-@"
 # Python
-venv/
 .venv/
+venv/
 __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
+.pytest_cache/
 
 # Node / Frontend
 frontend/node_modules/
 frontend/dist/
 
-# Large Datasets & Env Secrets
+# Datasets, Cache & Temporary Uploads
 data/*.csv
+data/cache/
+uploads/
+tmp/
+*.log
 .env
-"@ | Out-File -Encoding utf8 .gitignore
+
+# Local backups and nested historical copy
+backups/
+/RESEARCH PAPER RETRACTION RISK PREDICTION/
