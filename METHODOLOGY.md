@@ -20,6 +20,25 @@ flowchart LR
 
 Sampling, labels and features are described in [DATASET.md](DATASET.md).
 
+## Eligibility of a scanned paper
+
+The score answers the question above, so it is only given where the question makes sense. The rules are in [src/eligibility.py](src/eligibility.py). Dataset construction uses the same inclusion criteria.
+
+| Check | Result if it fails |
+|---|---|
+| Month 24 has been reached | No score. Citation history is incomplete, and the model has never seen such papers |
+| The publication date is known | No score. A year alone is enough when every day in it is old enough |
+| Not retracted before month 24 | No score. The study excluded these papers, because the outcome was already known |
+| A journal article or review, not a notice or letter | No score |
+| At least 7 signals available | No score. No study paper had fewer |
+| Published from 2012 to 2018 | Exploratory score, no category |
+| At least 5 references and no placeholder date | Exploratory score, no category |
+| At least 13 signals available | Exploratory score, no category. This holds for 2,473 of the 2,480 study and external papers |
+
+Only papers whose 36-month window has closed can have verified outcomes, so every fully eligible paper is assessed in retrospect. Extending the eligible years needs newer complete labels and a new test.
+
+If the released model was trained on the scanned paper, the result says so. `models/study_papers.json` holds shortened hashes of the study DOIs for this check.
+
 ## Splits
 
 | Split | Rule | Question it answers |
@@ -61,13 +80,15 @@ These are four separate things:
 
 Each category is reported with its paper count, observed rate and 95% Wilson interval, including on the test and external sets.
 
-**Prevalence.** Scores are calibrated to a study in which about a quarter of papers were retracted. [`adjust_for_prevalence`](src/evaluation.py) rescales the odds to an estimated rate among comparable articles. The rate is 3,480 retractions among 14,007,313 comparable articles, or 0.025%. This is approximate, because it assumes that study papers resemble the wider literature within each class. Matching breaks that assumption in part.
+**Prevalence.** Scores are calibrated to a study in which about a quarter of papers were retracted. The share among comparable articles is 3,480 retractions among 14,007,313 comparable articles, or 0.025%. The interface therefore reports study statistics only:
 
-| Category | Test rate | Likelihood ratio | Estimated rate outside the study |
-|---|---|---|---|
-| Low | 9% | 0.31 | 8 in 100,000 |
-| Moderate | 30% | 1.29 | 32 in 100,000 |
-| High | 48% | 2.81 | 70 in 100,000 |
+| Category | Retracted in the test set | Likelihood ratio |
+|---|---|---|
+| Low | 9% | 0.31 |
+| Moderate | 30% | 1.29 |
+| High | 48% | 2.81 |
+
+[`deployment_estimates`](src/evaluation.py) can rescale these to the real share of retractions, and `model_metrics.json` still holds the result. Earlier versions displayed it. It assumes that study papers resemble the wider literature within each class, which matching breaks and nobody has tested, so it is not shown any more.
 
 RetractGuard does not claim calibrated real-world probabilities. That would need an unmatched sample drawn at the true rate, with hundreds of thousands of papers.
 
@@ -101,7 +122,7 @@ Removing the remaining risk needs dated OpenAlex snapshots. They would show each
 
 ## Explanations
 
-SHAP values are computed on the uncalibrated model. For the released random forest they are in probability units, shown as points on the 0 to 100 scale. They start from the average model output and add up to the output for the paper, which calibration then turns into the score. Other models use log-odds where possible: `TreeExplainer` for tree models, `LinearExplainer` for logistic regression and a permutation explainer for ensembles. Contributions are signed and add up to the model output. The interface shows whether each value was available and states that contributions are not causes.
+SHAP values are computed on the uncalibrated model. For the released random forest they are in probability units, shown as points on the 0 to 100 scale. They start from the average model output and add up to the output for the paper, which calibration then turns into the score. Other models use log-odds where possible: `TreeExplainer` for tree models, `LinearExplainer` for logistic regression and a permutation explainer for ensembles. Contributions are signed and add up to the model output. A missing value is labelled as filled in: its contribution describes the training median that the saved pipeline used, and not the paper. The interface and the report state that contributions are not causes.
 
 ## Reproducing
 

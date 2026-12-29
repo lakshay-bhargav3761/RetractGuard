@@ -39,7 +39,9 @@ Observation date: 730 days after publication. Horizon: the following 1,095 days.
 
 The local Retraction Watch snapshot runs to April 2024, but monthly counts fall sharply after 2023, so labels are trusted only to the end of 2023. That limits publication years to 2012 to 2018.
 
-## Inclusion criteria (same for both classes)
+Papers per year (retracted, controls): 2012: 49, 147. 2013: 38, 114. 2014: 49, 147. 2015: 67, 201. 2016: 63, 189. 2017: 79, 237. 2018: 155, 465. `src.verify` checks these against the study table.
+
+## Inclusion criteria (same for both classes, and for scanned papers)
 
 - Journal article or review with a DOI in OpenAlex
 - A day-precise publication date

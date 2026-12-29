@@ -10,6 +10,7 @@ from typing import Dict, Any, Optional
 
 import joblib
 
+from src.api_client import parse_date_safe
 from src.config import (
     SCHEMA_VERSION,
     APP_VERSION,
@@ -23,6 +24,7 @@ from src.data_pipeline import (
     retrieve_and_assemble_paper,
     get_retraction_watch_index,
 )
+from src.eligibility import assess_eligibility
 from src.features import (
     build_feature_dataframe,
     compute_data_completeness,
@@ -125,29 +127,46 @@ class RetractionPredictor:
         if not self.is_ready or self.model_bundle is None:
             raise ModelUnavailableError(self.load_error or "Model artifact is not loaded.")
 
-        raw_features = assembled["raw_features"]
-        provenance = assembled["provenance"]
-        feature_df = build_feature_dataframe([raw_features])
-
+        raw_features, provenance, metadata = assembled["raw_features"], assembled["provenance"], assembled["metadata"]
         bundle = self.model_bundle
         thresholds = bundle.get("operating_thresholds") or DEFAULT_RISK_THRESHOLDS
-        proba = float(bundle["estimator"].predict_proba(feature_df)[0][1])
-        risk_score = round(min(1.0, max(0.0, proba)) * 100.0, 1)
-        category = classify_risk_score(risk_score, thresholds)
-        band = next((b for b in bundle.get("category_evidence", []) if b["category"] == category["risk_level"]), None)
-        observation = assembled.get("observation") or observation_context(None)
         completeness = compute_data_completeness(raw_features)
+        eligibility = assess_eligibility(
+            metadata.get("publication_date"), metadata.get("publication_year"), completeness["available_count"],
+            exclusion=assembled.get("study_exclusion"), doi=metadata.get("doi"), retraction_notice=metadata.get("known_retraction_notice"),
+        )
+        mode = eligibility["score_mode"]
+
+        # Fields that depend on the score stay None unless the paper qualifies for them.
+        outcome: Dict[str, Any] = {
+            "risk_score": None, "calibrated_probability": None, "risk_level": None, "risk_tone": None,
+            "guidance": eligibility["summary"], "category_evidence": None, "evaluation_context": None,
+        }
+        explanations = None
+        if mode != "withheld":
+            feature_df = build_feature_dataframe([raw_features])
+            proba = float(bundle["estimator"].predict_proba(feature_df)[0][1])
+            outcome["risk_score"] = round(min(1.0, max(0.0, proba)) * 100.0, 1)
+            outcome["calibrated_probability"] = round(proba, 4)
+            explanations = compute_model_explanations(
+                bundle["raw_estimator"], feature_df, raw_features, provenance, background_df=bundle.get("background_sample"))
+        if mode == "full":
+            category = classify_risk_score(outcome["risk_score"], thresholds)
+            evidence = next((b for b in bundle.get("category_evidence", []) if b["category"] == category["risk_level"]), None)
+            outcome.update(
+                risk_level=category["risk_level"], risk_tone=category["tone"], guidance=category["guidance"],
+                evaluation_context=bundle.get("evaluation_context"),
+                # A real-world rate cannot be justified from a matched sample, so it is not reported.
+                category_evidence={k: v for k, v in evidence.items() if k != "estimated_rate"} if evidence else None,
+            )
 
         return {
             "input_mode": input_mode,
-            "paper_metadata": assembled["metadata"],
-            "observation": observation,
+            "paper_metadata": metadata,
+            "eligibility": eligibility,
+            "observation": assembled.get("observation") or observation_context(None),
             "prediction": {
-                "risk_score": risk_score,
-                "calibrated_probability": round(proba, 4),
-                "risk_level": category["risk_level"],
-                "risk_tone": category["tone"],
-                "guidance": category["guidance"],
+                **outcome,
                 "model_name": bundle.get("model_name"),
                 "base_model_name": bundle.get("base_model_name"),
                 "model_trained_at": bundle.get("trained_at"),
@@ -156,15 +175,10 @@ class RetractionPredictor:
                 "prediction_timestamp": datetime.now(timezone.utc).isoformat(),
                 "calibration_note": bundle.get("calibration_method"),
                 "operating_thresholds": thresholds,
-                "category_evidence": band,
-                "evaluation_context": bundle.get("evaluation_context"),
                 "disclaimer": DISCLAIMER,
             },
             "data_completeness": completeness,
-            "explanations": compute_model_explanations(
-                bundle["raw_estimator"], feature_df, raw_features, provenance,
-                background_df=bundle.get("background_sample"),
-            ),
+            "explanations": explanations,
             "signals": group_signal_details(assembled),
         }
 
@@ -261,6 +275,6 @@ class RetractionPredictor:
             "details": {
                 "citation_activity": {"citation_activity_trend": "unavailable"},
             },
-            "observation": observation_context(None),
+            "observation": observation_context(parse_date_safe(confirmed.get("publication_date"))),
         }
         return self._score_assembled(assembled, input_mode="pdf")

@@ -26,6 +26,7 @@ from src.data_pipeline import (
     fetch_openalex_work,
     get_retraction_watch_index,
     normalize_doi,
+    parse_date_safe,
     search_openalex_by_title,
     search_crossref_by_title,
 )
@@ -308,6 +309,9 @@ def _extract_dates_and_year(page1_text: str, doc_meta: Dict[str, Any]) -> Tuple[
         flags=re.IGNORECASE,
     )
     pub_date_str = full_date_match.group(1).strip() if full_date_match else None
+    parsed = parse_date_safe(pub_date_str)
+    if parsed:
+        pub_date_str = parsed.isoformat()
 
     year_candidates = re.findall(r"\b(19\d{2}|20[0-2]\d)\b", head)
     pub_year: Optional[int] = None
@@ -473,8 +477,8 @@ def extract_and_verify_pdf(filepath: str, original_filename: str, file_size_byte
     candidate_matches: List[Dict[str, Any]] = []
 
     if extracted_doi:
-        oa_w, _ = fetch_openalex_work(extracted_doi)
-        cr_w, _ = fetch_crossref_work(extracted_doi)
+        oa_w, oa_error = fetch_openalex_work(extracted_doi)
+        cr_w, cr_error = fetch_crossref_work(extracted_doi)
         if oa_w or cr_w:
             record = build_publication_metadata(extracted_doi, oa_w, cr_w, get_retraction_watch_index())
             verified_metadata = {
@@ -487,7 +491,8 @@ def extract_and_verify_pdf(filepath: str, original_filename: str, file_size_byte
             matches = not extracted_title or similarity >= 0.45
             match_status = "doi_verified" if matches else "doi_title_mismatch"
         else:
-            match_status = "doi_unverified"
+            answered = all("not found" in (e or "").lower() for e in (oa_error, cr_error))
+            match_status = "doi_unverified" if answered else "lookup_failed"
     elif extracted_title:
         oa_cands = search_openalex_by_title(extracted_title, year_hint=extracted_year, limit=5)
         cr_cands = search_crossref_by_title(
@@ -496,7 +501,7 @@ def extract_and_verify_pdf(filepath: str, original_filename: str, file_size_byte
             limit=5,
         )
         merged_by_doi: Dict[str, Dict[str, Any]] = {}
-        for c in oa_cands + cr_cands:
+        for c in (oa_cands or []) + (cr_cands or []):
             cd = c.get("doi")
             if not cd:
                 continue
@@ -524,6 +529,8 @@ def extract_and_verify_pdf(filepath: str, original_filename: str, file_size_byte
             }
         elif plausible:
             match_status = "ambiguous_matches"
+        elif oa_cands is None or cr_cands is None:
+            match_status = "lookup_failed"  # a source did not answer, so "no match" would be a guess
         else:
             match_status = "no_match_found"
 

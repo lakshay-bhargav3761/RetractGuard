@@ -15,6 +15,7 @@ const factor = (feature, contribution) => ({
 const RESULT = {
   input_mode: 'doi',
   paper_metadata: { title: 'A paper', authors_display: 'Ana One', journal: 'J', doi: '10.5555/x', publication_date: '2016-05-04', retrieval_status: 'complete', metadata_sources: ['OpenAlex', 'Crossref'], known_retraction_notice: null },
+  eligibility: { status: 'eligible', label: 'Eligible', score_mode: 'full', summary: 'It meets the criteria.', reasons: [], study_role: null },
   observation: { observation_date: '2018-05-04', within_validated_range: true, note: 'Measured at 24 months.' },
   prediction: { risk_score: 42.5, risk_level: 'Moderate', guidance: 'Look closer.', disclaimer: 'This is not proof of misconduct.', model_name: 'Calibrated Model', prediction_timestamp: '2026-01-01T00:00:00Z', operating_thresholds: { moderate_min: 20, high_min: 50 }, category_evidence: { papers: 40, retracted: 10, observed_rate: 0.25, ci: [0.14, 0.4] }, evaluation_context: null },
   data_completeness: { available_count: 13, total_count: 14 },
@@ -146,6 +147,7 @@ test('a failed upload is explained', async () => {
 test('contributions and rare rates are written in readable units', () => {
   expect(contribution(0.046, 'probability')).toBe('+4.6')
   expect(contribution(-0.5, 'log-odds')).toBe('-0.50')
+  expect(contribution(-0.0004, 'probability')).toBe('0.0')
   expect(oneIn(0.0007)).toBe('70 in 100,000')
   expect(oneIn(null)).toBe('n/a')
 })
@@ -192,4 +194,40 @@ test('a crash while drawing a page shows a message instead of a blank screen', (
   render(<ErrorBoundary><Broken /></ErrorBoundary>)
   expect(screen.getByRole('alert').textContent).toMatch(/could not be displayed/)
   quiet.mockRestore()
+})
+
+const analyse = async (result) => {
+  fetch.mockImplementation(() => reply(result))
+  render(<ScannerView maxUploadMb={20} />)
+  await userEvent.type(screen.getByLabelText('DOI or doi.org link'), '10.5555/x{Enter}')
+  await screen.findByRole('heading', { name: 'A paper' })
+}
+const blank = { ...RESULT.prediction, risk_level: null, category_evidence: null }
+
+test('a paper that cannot be scored shows the reason and no number', async () => {
+  await analyse({ ...RESULT, explanations: null, prediction: { ...blank, risk_score: null },
+    eligibility: { status: 'too_recent', label: 'Too recent to score', score_mode: 'withheld', summary: 'No score is given for this paper.', reasons: [{ code: 'too_recent', text: 'It reaches month 24 on 1 March 2028.' }], study_role: null } })
+  expect(screen.getByText('Not scored: too recent to score')).toBeTruthy()
+  expect(screen.getByText(/1 March 2028/)).toBeTruthy()
+  expect(screen.queryByRole('img', { name: /Score/ })).toBeNull()
+  expect(screen.queryByText('out of 100')).toBeNull()
+  expect(screen.queryByRole('heading', { name: 'What influenced this assessment?' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Download PDF report' })).toBeTruthy()
+})
+
+test('an exploratory score has no category', async () => {
+  await analyse({ ...RESULT, prediction: blank,
+    eligibility: { status: 'outside_period', label: 'Outside the studied period', score_mode: 'exploratory', summary: 'The score is exploratory.', reasons: [{ code: 'outside_period', text: 'It was published in 2021.' }], study_role: null } })
+  expect(screen.getByRole('img', { name: 'Score 42.5 on a scale from 0 to 100. Exploratory, no category.' })).toBeTruthy()
+  expect(screen.getByText('No category')).toBeTruthy()
+  expect(screen.queryByText('Moderate')).toBeNull()
+  expect(screen.queryByRole('button', { name: /What does this category mean/ })).toBeNull()
+})
+
+test('a filled-in value is never presented as a measurement', () => {
+  const f = { ...factor('a', 0.05), availability_status: 'unavailable', formatted_value: 'Unavailable', imputed: true, formatted_imputed_value: '96 days', description: 'd' }
+  render(<ContributionChart factors={[f]} unit="probability" />)
+  expect(screen.getByText(/Not observed. The model used 96 days, the training median/)).toBeTruthy()
+  fireEvent.focus(screen.getByRole('listitem'))
+  expect(screen.getByRole('tooltip').textContent).toMatch(/Original valueUnavailable.*Filled in by the model96 days/)
 })

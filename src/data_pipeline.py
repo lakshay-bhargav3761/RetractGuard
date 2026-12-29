@@ -32,6 +32,7 @@ from src.config import (
     OPENALEX_BASE_URL,
     PREDICTION_HORIZON_DAYS,
 )
+from src.eligibility import exclusion_reason
 from src.retraction_watch import RetractionWatchIndex, get_retraction_watch_index
 
 __all__ = [
@@ -129,7 +130,8 @@ def _crossref_year(record: Dict[str, Any]) -> Optional[int]:
 
 def search_openalex_by_title(
     title: str, author_hint: Optional[str] = None, year_hint: Optional[int] = None, limit: int = 5
-) -> List[Dict[str, Any]]:
+) -> Optional[List[Dict[str, Any]]]:
+    """Records with a similar title, or None when OpenAlex did not answer."""
     if not title or len(title.strip()) < 5:
         return []
     params: Dict[str, Any] = {
@@ -140,6 +142,8 @@ def search_openalex_by_title(
     if year_hint and 1900 <= int(year_hint) <= date.today().year + 1:
         params["filter"] = f"publication_year:{int(year_hint) - 1}-{int(year_hint) + 1}"
     data, _, _ = request_json(f"{OPENALEX_BASE_URL}/works", api_name="openalex", params=params)
+    if data is None:
+        return None
     results = []
     for item in (data or {}).get("results") or []:
         source = (item.get("primary_location") or {}).get("source") or {}
@@ -152,7 +156,8 @@ def search_openalex_by_title(
     return results
 
 
-def search_crossref_by_title(title: str, author_hint: Optional[str] = None, limit: int = 5) -> List[Dict[str, Any]]:
+def search_crossref_by_title(title: str, author_hint: Optional[str] = None, limit: int = 5) -> Optional[List[Dict[str, Any]]]:
+    """Records with a similar title, or None when Crossref did not answer."""
     if not title or len(title.strip()) < 5:
         return []
     params: Dict[str, Any] = {
@@ -163,6 +168,8 @@ def search_crossref_by_title(title: str, author_hint: Optional[str] = None, limi
     if author_hint:
         params["query.author"] = author_hint.strip()[:120]
     data, _, _ = request_json(f"{CROSSREF_BASE_URL}/works", api_name="crossref", params=params)
+    if data is None:
+        return None
     return [
         {
             "source": "Crossref", "doi": normalize_doi(item.get("DOI")), "title": (item.get("title") or [None])[0],
@@ -244,7 +251,7 @@ def fetch_citing_activity_windows(
         records, _, truncated, error = _fetch_citing_records_window(work_id, None, end)
         if records is None or truncated:
             # A truncated list would undercount, so it is reported as unavailable instead.
-            return {**result, "truncated_at_limit": truncated, "reason": error or "Too many citing works to count reliably"}
+            return {**result, "truncated_at_limit": truncated, "reason": error or "The paper has more than 2,000 citing works, too many to count here"}
 
     counts = hf.count_citation_windows(
         ((short_openalex_id(r.get("id")) or normalize_doi(r.get("doi")), parse_date_safe(r.get("publication_date")))
@@ -322,8 +329,7 @@ def observation_context(pub_date: Optional[date], today: Optional[date] = None) 
     if today < landmark:
         stage = "early"
         note = (
-            "This paper is less than 24 months old. The model was trained on papers observed at 24 months, "
-            "so citation signals are incomplete and the score is less reliable."
+            "This paper is less than 24 months old. The signals describe it as of today and will still change."
         )
     elif today <= horizon_end:
         stage = "active"
@@ -370,7 +376,10 @@ def retrieve_and_assemble_paper(doi: str, rw_index: Optional[RetractionWatchInde
     if not norm_doi:
         raise ValueError("That is not a valid DOI. A DOI looks like 10.1038/s41586-021-03819-2.")
     rw_index = rw_index or get_retraction_watch_index()
-    oa_work, cr_work, _ = fetch_publication_records(norm_doi)
+    oa_work, cr_work, errors = fetch_publication_records(norm_doi)
+    if oa_work is None and "not found" not in (errors["openalex"] or "").lower():
+        # Nearly every signal comes from OpenAlex. An outage must not look like a paper without a record.
+        raise UpstreamUnavailableError("OpenAlex, the main data source, did not answer. Please try again in a few minutes.")
     metadata = build_publication_metadata(norm_doi, oa_work, cr_work, rw_index)
     context = observation_context(parse_date_safe(metadata["publication_date"]))
     paper = hf.paper_ref_from_openalex(oa_work) if oa_work else None
@@ -426,13 +435,16 @@ def retrieve_and_assemble_paper(doi: str, rw_index: Optional[RetractionWatchInde
         source = FEATURE_METADATA[name]["source_name"]
         if name == "review_turnaround_days" and available:
             source = editorial["source"]
+        # Too many citing works is a limit of this tool, not a gap in the source.
+        reason = citations.get("reason") if "citation" in name and "self" not in name or name == "cited_by_count" else None
         provenance[name] = {
             "status": FEATURE_METADATA[name]["kind"] if available else "unavailable",
             "source": source,
-            "note": None if available else _unavailable_reason(name, paper, rw_index.loaded),
+            "note": None if available else reason or _unavailable_reason(name, paper, rw_index.loaded),
         }
     return {
         "metadata": metadata,
+        "study_exclusion": exclusion_reason(oa_work, check_years=False) if oa_work else None,
         "observation": context,
         "raw_features": raw_features,
         "provenance": provenance,

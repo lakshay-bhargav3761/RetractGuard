@@ -28,7 +28,7 @@ DATASET_MANIFEST_PATH = os.path.join(MODELS_DIR, "dataset_manifest.json")
 
 # Versioned Feature Schema & Model Metadata
 SCHEMA_VERSION = "4.0.0"
-APP_VERSION = "4.1.0"
+APP_VERSION = "4.2.0"
 
 # Document Upload Limits (Configurable via environment variable)
 MAX_UPLOAD_MB = int(os.environ.get("RETRACTGUARD_MAX_UPLOAD_MB", "20"))

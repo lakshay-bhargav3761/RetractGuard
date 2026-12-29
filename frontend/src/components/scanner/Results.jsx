@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { Download, ExternalLink } from 'lucide-react'
 import { downloadReport } from '../../lib/api'
-import { contribution, count, dateTime, longDate, num, oneIn, pct, range, shapUnit } from '../../lib/format'
+import { contribution, count, dateTime, longDate, num, pct, range, shapUnit } from '../../lib/format'
 import { ContributionChart, RiskGauge } from '../charts/charts'
 import { Button, Card, Disclosure, Facts, Notice, RiskLevel } from '../ui'
 
@@ -17,9 +17,12 @@ function PaperInformation({ meta, input }) {
       {notice && (
         <div className="mt-5">
           <Notice tone="error" title={notice.retraction_nature === 'Retraction' ? 'This paper has been retracted' : `Retraction Watch notice: ${notice.retraction_nature}`}>
-            <p>Retraction Watch lists it with the date {longDate(notice.retraction_date)}. This is a recorded fact and is separate from the score below.</p>
+            <p>Retraction Watch lists it with the date {longDate(notice.retraction_date)}. This is a recorded fact, separate from the model.</p>
           </Notice>
         </div>
+      )}
+      {!notice && meta.openalex_is_retracted_flag && (
+        <div className="mt-5"><Notice tone="error" title="OpenAlex marks this paper as retracted"><p>Retraction Watch has no matching record.</p></Notice></div>
       )}
       <div className="mt-5 border-t border-line pt-5">
         <Facts className="grid-cols-1 sm:grid-cols-3" items={[
@@ -35,30 +38,61 @@ function PaperInformation({ meta, input }) {
   )
 }
 
-function RiskResult({ prediction, completeness, observation }) {
+/** Whether the model applies to this paper, before any number is shown. */
+function Eligibility({ eligibility }) {
+  const { score_mode: mode, label, summary, reasons, study_role: role } = eligibility
+  return (
+    <Notice tone={mode === 'full' ? 'info' : 'warning'} title={`${mode === 'withheld' ? 'Not scored' : mode === 'exploratory' ? 'Exploratory score' : 'Eligibility'}: ${label.toLowerCase()}`}>
+      <p>{summary}</p>
+      {reasons.length === 1 ? <p className="mt-1.5">{reasons[0].text}</p>
+        : reasons.length > 1 && <ul className="mt-1.5 list-disc space-y-1 pl-4">{reasons.map((r) => <li key={r.code}>{r.text}</li>)}</ul>}
+      {reasons.some((r) => r.code === 'unknown_date') && <p className="mt-1.5">If you have the PDF, upload it and enter the publication date there.</p>}
+      {role && <p className="mt-1.5">{role.text}</p>}
+    </Notice>
+  )
+}
+
+function Completeness({ completeness }) {
+  const { available_count: available, total_count: total } = completeness
+  return (
+    <div>
+      <div className="flex justify-between gap-4 text-sm"><span className="text-outline">Data completeness</span><span>{available} of {total} signals available</span></div>
+      <div className="mt-2 flex gap-1" aria-hidden="true">
+        {Array.from({ length: total }, (_, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${i < available ? 'bg-primary' : 'bg-surface-container-highest'}`} />)}
+      </div>
+      <p className="mt-2 text-xs text-outline">This describes the inputs, not the model’s certainty.</p>
+    </div>
+  )
+}
+
+function NotScored({ eligibility, prediction, completeness }) {
+  return (
+    <Card title="Retraction Risk Indicator">
+      <Eligibility eligibility={eligibility} />
+      <div className="mt-6"><Completeness completeness={completeness} /></div>
+      <p className="mt-5 text-sm leading-relaxed text-outline">{prediction.disclaimer}</p>
+    </Card>
+  )
+}
+
+function RiskResult({ prediction, completeness, observation, eligibility }) {
   const evidence = prediction.category_evidence
   const context = prediction.evaluation_context
   const level = prediction.risk_level
   const limits = prediction.operating_thresholds
-  const share = completeness.available_count / completeness.total_count
   return (
     <Card title="Retraction Risk Indicator">
+      <div className="mb-8"><Eligibility eligibility={eligibility} /></div>
       <div className="grid gap-8 sm:grid-cols-[220px_minmax(0,1fr)] sm:items-center">
         <div className="text-center">
           <RiskGauge score={prediction.risk_score} level={level} limits={limits} />
-          <RiskLevel level={level} className="-mt-3 text-lg" />
-          <p className="mt-1 text-xs text-outline">Moderate starts at {limits.moderate_min}, High at {limits.high_min}</p>
+          {level ? <RiskLevel level={level} className="-mt-3 text-lg" /> : <p className="-mt-3 text-lg font-semibold text-on-surface-variant">No category</p>}
+          {level && <p className="mt-1 text-xs text-outline">Moderate starts at {limits.moderate_min}, High at {limits.high_min}</p>}
         </div>
         <div>
-          <p className="leading-relaxed">{prediction.guidance}</p>
-          <p className="mt-3 text-sm leading-relaxed text-outline">{prediction.disclaimer}</p>
-          <div className="mt-6">
-            <div className="flex justify-between gap-4 text-sm"><span className="text-outline">Data completeness</span><span>{completeness.available_count} of {completeness.total_count} signals available</span></div>
-            <div className="mt-2 flex gap-1" aria-hidden="true">
-              {Array.from({ length: completeness.total_count }, (_, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${i < share * completeness.total_count ? 'bg-primary' : 'bg-surface-container-highest'}`} />)}
-            </div>
-            <p className="mt-2 text-xs text-outline">This describes the inputs, not the model’s certainty.</p>
-          </div>
+          {level && <p className="mb-3 leading-relaxed">{prediction.guidance}</p>}
+          <p className="text-sm leading-relaxed text-outline">{prediction.disclaimer}</p>
+          <div className="mt-6"><Completeness completeness={completeness} /></div>
           <div className="mt-6">
             <Facts items={[
               ['Signals measured on', longDate(observation.observation_date)], ['Analysed', dateTime(prediction.prediction_timestamp)],
@@ -67,21 +101,18 @@ function RiskResult({ prediction, completeness, observation }) {
           </div>
         </div>
       </div>
-      <div className="mt-6">
-        <Notice title={observation.within_validated_range ? undefined : 'Outside the range the model was tested on'}><p>{observation.note}</p></Notice>
-      </div>
-      <div className="mt-2 border-t border-line pt-1">
+      <p className="prose-text mt-6">{observation.note}</p>
+      {level && <div className="mt-4 border-t border-line pt-1">
         <Disclosure title="What does this category mean in practice?">
           <div className="prose-text space-y-3">
             {evidence?.papers ? (
               <p>In the test set, {evidence.retracted} of {evidence.papers} papers in the {level.toLowerCase()} category were later retracted ({pct(evidence.observed_rate)}, 95% interval {pct(evidence.ci[0])} to {pct(evidence.ci[1])}).</p>
             ) : <p>No test paper fell into this category, so its real retraction rate is unknown.</p>}
-            <p>The study deliberately includes far more retracted papers than exist in the literature{context ? `: ${pct(context.prevalence)} of its test papers` : ''}. Real-world rates are much lower in every category, so do not read the score as a probability.</p>
-            {evidence?.estimated_rate != null && <p>A rough estimate for papers in this category outside the study is {oneIn(evidence.estimated_rate)}. It assumes that study papers resemble the wider literature, which has not been tested.</p>}
+            <p>The study deliberately includes far more retracted papers than exist in the literature{context ? `: ${pct(context.prevalence)} of its test papers` : ''}. These rates describe the study only. The real-world rate for each category has not been measured, so do not read the score as a probability.</p>
             {context && <p>Across {context.evaluated_on}, the model reached a ROC-AUC of {num(context.roc_auc, 2)} (95% interval {range(context.roc_auc_ci)}). A value of 0.5 is guessing and 1 is perfect.</p>}
           </div>
         </Disclosure>
-      </div>
+      </div>}
     </Card>
   )
 }
@@ -160,15 +191,17 @@ function Report({ result }) {
 }
 
 export default function Results({ result }) {
-  const { paper_metadata: meta, prediction, data_completeness: completeness, explanations, signals, observation } = result
+  const { paper_metadata: meta, prediction, data_completeness: completeness, explanations, signals, observation, eligibility } = result
   const { author_signals: authors, citation_network: network, journal_metadata: journal } = signals
   const context = 'prose-text mb-4'
   return (
     <article className="rise mt-6 space-y-6">
       <PaperInformation meta={meta} input={result.input_mode} />
-      <RiskResult prediction={prediction} completeness={completeness} observation={observation} />
-      <Explanation data={explanations} score={prediction.risk_score} />
-      <Card title="Technical signals" intro="Every input the model received, with its source. A dashed box means the value is unavailable, which is not the same as zero.">
+      {eligibility.score_mode === 'withheld'
+        ? <NotScored eligibility={eligibility} prediction={prediction} completeness={completeness} />
+        : <RiskResult prediction={prediction} completeness={completeness} observation={observation} eligibility={eligibility} />}
+      {explanations && <Explanation data={explanations} score={prediction.risk_score} />}
+      <Card title="Technical signals" intro="The 14 inputs of the model, each with its source. A dashed box means the value is unavailable, which is not the same as zero.">
         <div className="-mt-2">
           <SignalSection title="Author Signals" section={authors}>
             {authors.authors_truncated && <p className={context}>For large teams, only the first nine authors and the last author are looked up.</p>}

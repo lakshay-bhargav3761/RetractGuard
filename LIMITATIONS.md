@@ -22,7 +22,9 @@ RetractGuard is a research and portfolio project. It estimates how closely a pap
 
 - **Retraction is a filtered outcome.** It reflects scrutiny, journal policy and reporting, so the model partly learns who gets investigated.
 - **Structural bias.** Patterns can stand for a country, field, language or publisher. No fairness analysis by author characteristics was done, because reliable attributes are not available.
-- **Period.** Training papers were published from 2012 to 2017, and test papers in 2018. Practices such as paper mills have changed since.
+- **Period.** Training papers were published from 2012 to 2017, and test papers in 2018. Practices such as paper mills have changed since. Papers from other years get an exploratory score without a category.
+- **No tested forecasts.** For every paper from 2012 to 2018, the prediction window has closed. Full results are retrospective, and forecasts for newer papers have not been tested.
+- **Heavily cited papers.** Live analysis reads at most 2,000 citing works. Above that, the citation signals are unavailable. No study paper had more than 1,495 citations.
 - **Coverage.** Sources are weaker for non-English and non-DOI literature, and author profiles can be split or merged.
 - **Early retractions are out of scope.** Papers retracted in their first 24 months are excluded, because the prediction is made at month 24.
 - **Undetected cases.** Some controls may deserve retraction and are labelled as not retracted.
@@ -32,7 +34,7 @@ RetractGuard is a research and portfolio project. It estimates how closely a pap
 - Matching by journal, field and year makes the task harder than separating random papers, and makes the study unlike the real literature.
 - Labels used for tuning run past the date at which the test papers were observed. The "matured labels" check in Model Analytics removes that advantage.
 - The external sample comes from the same sources, so it does not test other databases.
-- Missing values are filled with typical ones, so a paper with few signals drifts towards an average score.
+- Missing values are replaced by the training median, so a paper with few signals drifts towards an average score. Such papers get no category, or no score.
 - SHAP describes the model, not causes, and splits credit among correlated signals.
 
 ## Do not use it to

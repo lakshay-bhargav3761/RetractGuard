@@ -167,7 +167,7 @@ def clean_confirmed_metadata(raw: Any) -> Dict[str, Any]:
 
 
 def respond_with_analysis(result: Dict[str, Any]):
-    STATS.count("prediction")
+    STATS.count("prediction" if result["prediction"]["risk_score"] is not None else "score_withheld")
     return jsonify(sign(result)), 200
 
 
@@ -271,10 +271,11 @@ def analyze_document():
         if override and not normalize_doi(override):
             return fail(*INVALID_DOI)
         if not override and extraction["match_status"] in ("ambiguous_matches", "doi_title_mismatch"):
-            return fail("Confirm which publication this PDF is before running the analysis.", "confirmation_required", 409,
-                        status="confirmation_required", extraction=extraction)
+            return fail("Confirm which publication this PDF is before running the analysis.", "confirmation_required", 409, extraction=extraction)
         metadata = clean_confirmed_metadata(extraction.get("verified_metadata") or extraction.get("extracted"))
         doi = override or metadata.get("doi")
+        if not doi and extraction["match_status"] == "lookup_failed":
+            raise UpstreamUnavailableError("The scholarly metadata services could not be reached. Please try again in a few minutes.")
     else:
         data = json_body()
         if data is None:

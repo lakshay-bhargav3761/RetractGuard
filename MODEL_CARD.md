@@ -1,8 +1,9 @@
-# Model card: RetractGuard 4.1
+# Model card: RetractGuard 4.2
 
 | | |
 |---|---|
 | Model | Random forest with Platt scaling, 14 metadata signals |
+| Application | 4.2, with the model released in 4.1 |
 | Trained | 29 December 2026, feature schema 4.0.0 |
 | Files | `models/best_retraction_model.joblib`, `models/model_metrics.json`, `models/predictions.csv` |
 
@@ -47,7 +48,7 @@ About a quarter of the papers in each row were retracted, so guessing gives a PR
 
 ## Calibration and prevalence
 
-Scores are calibrated to the study, where 25% of papers were retracted. The calibration error is 0.066 on the test set. Among comparable real articles the rate is about 0.025%, so a score is **not** the chance that a paper will be retracted. For a paper scored High, a rough estimate is 70 in 100,000.
+Scores are calibrated to the study, where 25% of papers were retracted. The calibration error is 0.066 on the test set. Among comparable real articles the rate is about 0.025%, so a score is **not** the chance that a paper will be retracted. No real-world rate has been validated, so none is shown.
 
 | Category | Score | Test papers | Retracted (95% interval) |
 |---|---|---|---|
@@ -61,7 +62,7 @@ Scores are calibrated to the study, where 25% of papers were retracted. The cali
 - Signals can stand for a country, field, language or career stage. Authors with few earlier papers tend to score higher. Fairness by author characteristics was not measured, because reliable attributes are not available.
 - Performance varies by field and period, and most fields are too small to judge.
 - Author records are read as they are today, which leaves some room for leakage.
-- Papers after 2018 are outside the tested range.
+- Papers from outside 2012 to 2018 get no category. Papers under 24 months old get no score. See [METHODOLOGY.md](METHODOLOGY.md#eligibility-of-a-scanned-paper).
 
 More in [LIMITATIONS.md](LIMITATIONS.md).
 

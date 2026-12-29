@@ -30,6 +30,7 @@ export const dateTime = (iso) =>
 export const shapUnit = (unit) => (unit === 'probability' ? 'points' : unit)
 export const contribution = (value, unit) => {
   const shown = unit === 'probability' ? (100 * value).toFixed(1) : Number(value).toFixed(2)
+  if (Number(shown) === 0) return shown.replace('-', '')
   return `${value > 0 ? '+' : ''}${shown}`
 }
 /** A tiny probability as "about 7 in 10,000". */

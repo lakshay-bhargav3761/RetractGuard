@@ -21,7 +21,8 @@ from src import evaluation as ev
 from src.config import (
     EXTERNAL_FEATURES_PATH, FEATURE_COLUMNS, METRICS_JSON_PATH, MODEL_ARTIFACT_PATH, PROCESSED_FEATURES_PATH,
 )
-from src.train import PREDICTIONS_PATH, TEST_YEAR, file_digest
+from src.eligibility import STUDY_PAPERS_PATH
+from src.train import PREDICTIONS_PATH, TEST_YEAR, file_digest, study_papers
 
 METRICS = ("roc_auc", "pr_auc", "precision", "recall", "f1", "accuracy", "mcc", "brier_score", "log_loss")
 Check = Tuple[str, bool, str]
@@ -62,7 +63,14 @@ def check_data(metrics) -> List[Check]:
     study, external = pd.read_csv(PROCESSED_FEATURES_PATH), pd.read_csv(EXTERNAL_FEATURES_PATH)
     config, bundle = metrics["evaluation_config"], joblib.load(MODEL_ARTIFACT_PATH)
     dev, test = study[study.publication_year < TEST_YEAR], study[study.publication_year == TEST_YEAR]
+    with open(STUDY_PAPERS_PATH, encoding="utf-8") as handle:
+        listed = json.load(handle)
+    by_year = metrics["dataset"]["study"]["by_year"]
+    counted = {str(y): {"controls": int((g == 0).sum()), "retracted": int((g == 1).sum())} for y, g in study.groupby("publication_year").is_retracted}
     checks: List[Check] = [
+        ("The year chart matches the study table", {y: {k: v[k] for k in ("controls", "retracted")} for y, v in by_year.items()} == counted, f"{sum(map(sum, (c.values() for c in counted.values())))} papers"),
+        ("No paper appears twice", not study.doi.str.lower().duplicated().any() and not external.doi.str.lower().duplicated().any(), ""),
+        ("Study membership list matches the tables", listed == study_papers(study, external), ""),
         ("Study table is the one used in training", file_digest(PROCESSED_FEATURES_PATH) == config["study_sha256"], ""),
         ("External table is the one used in training", file_digest(EXTERNAL_FEATURES_PATH) == config["external_sha256"], ""),
         ("No matched set crosses development and test", not set(dev.match_set) & set(test.match_set), ""),

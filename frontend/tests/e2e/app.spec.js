@@ -29,6 +29,20 @@ test('DOI analysis, signals and report download', async ({ page }) => {
   expect((await download).suggestedFilename()).toMatch(/^retractguard_report_.*\.pdf$/)
 })
 
+for (const [ending, title, scored] of [['later', 'Exploratory score: outside the studied period', true], ['recent', 'Not scored: too recent to score', false]]) {
+  test(`eligibility is explained on screen and in the report: ${ending}`, async ({ page }) => {
+    await analyse(page, `10.5555/${ending}`)
+    await expect(page.getByText(title)).toBeVisible()
+    await expect(page.getByText('out of 100')).toHaveCount(scored ? 1 : 0)
+    await expect(page.getByRole('button', { name: /What does this category mean/ })).toHaveCount(0)
+    const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze()
+    expect(violations.map((v) => `${v.id}: ${v.nodes[0].html.slice(0, 160)}`)).toEqual([])
+    const download = page.waitForEvent('download')
+    await page.getByRole('button', { name: 'Download PDF report' }).click()
+    expect((await download).suggestedFilename()).toMatch(/\.pdf$/)
+  })
+}
+
 test('unknown DOI', async ({ page }) => {
   await analyse(page, '10.5555/missing')
   await expect(page.getByRole('alert')).toContainText('Paper not found')

@@ -8,12 +8,14 @@ const STATUS = {
   doi_unverified: ['error', 'A DOI was found, but no published record could be confirmed for it. Check it for typing errors.'],
   title_matched_single: ['info', 'No DOI was found. One published record closely matches the title. Confirm that it is the same paper.'],
   ambiguous_matches: ['info', 'No DOI was found, and several records have a similar title. Choose the right one, or enter the details yourself.'],
-  no_match_found: ['error', 'No published record matches this PDF. Without a DOI, only the number of authors can be scored.'],
+  no_match_found: ['error', 'No published record matches this PDF. Without a DOI the signals cannot be looked up, so no score can be given.'],
+  lookup_failed: ['error', 'The scholarly databases did not answer, so this PDF could not be matched. Try again in a few minutes, or enter its DOI.'],
   extracted_only: ['error', 'Neither a DOI nor a title could be read. Enter the details below.'],
 }
 const toForm = (record = {}) => ({
   doi: record.doi || '', title: record.title || '', authors: (record.authors || []).join(', '),
   journal: record.journal || '', publication_year: record.publication_year ? String(record.publication_year) : '',
+  publication_date: /^\d{4}-\d{2}-\d{2}$/.test(record.publication_date || '') ? record.publication_date : '',
 })
 
 export default function PdfReview({ extraction, onConfirm }) {
@@ -34,6 +36,7 @@ export default function PdfReview({ extraction, onConfirm }) {
         doi: doi || null, title: form.title.trim() || null, journal: form.journal.trim() || null,
         authors: form.authors.split(',').map((a) => a.trim()).filter(Boolean),
         publication_year: Number.parseInt(form.publication_year, 10) || null,
+        publication_date: form.publication_date || null,
       },
       document_extraction: { file_info: file, match_status: status, extracted: { references_count: extracted?.references_count, ocr_used: extracted?.ocr_used } },
     })
@@ -66,10 +69,11 @@ export default function PdfReview({ extraction, onConfirm }) {
 
       <div className="mt-6 grid gap-5 sm:grid-cols-2">
         <TextField label="DOI" mono error={error} hint="Needed to look up citations and author history." {...field('doi')} />
-        <TextField label="Publication year" inputMode="numeric" {...field('publication_year')} />
-        <TextField label="Title" className="sm:col-span-2" {...field('title')} />
-        <TextField label="Authors, separated by commas" {...field('authors')} />
         <TextField label="Journal" {...field('journal')} />
+        <TextField label="Title" className="sm:col-span-2" {...field('title')} />
+        <TextField label="Authors, separated by commas" className="sm:col-span-2" {...field('authors')} />
+        <TextField label="Publication date" type="date" hint="Used when the DOI record has no date. A paper needs 24 months of history." {...field('publication_date')} />
+        <TextField label="Publication year" inputMode="numeric" hint="Enough on its own for older papers." {...field('publication_year')} />
       </div>
       <Button type="submit" className="mt-6">Confirm and analyse</Button>
     </form>

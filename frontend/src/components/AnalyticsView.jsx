@@ -172,10 +172,10 @@ function Calibration({ m }) {
         </div>
       </Card>
       {adjust && (
-        <Card title="What this would mean outside the study" intro="Study rates cannot be carried over to the literature. These rough estimates rescale them to the real share of retracted articles.">
-          <DataTable caption="Estimated rates outside the study" head={['Category', 'Study rate', 'Compared with average', 'Rough real rate']}
-            rows={adjust.categories.map((c, i) => [c.category, pct(cats.test[i].observed_rate), `${num(c.likelihood_ratio, 1)} times`, oneIn(c.estimated_rate)])} />
-          <p className="prose-text mt-4">At this rate, about {oneIn(adjust.precision_at_threshold.estimated)} flagged papers would later be retracted, compared with {pct(adjust.precision_at_threshold.study)} in the study. The estimates assume that study papers resemble the wider literature within each class. Matching breaks that assumption in part, and it has not been tested.</p>
+        <Card title="How much a category tells you" intro="Statistics from the study’s test set. They are not rates for ordinary papers.">
+          <DataTable caption="Study statistics by category" head={['Category', 'Retracted in the study', '95% interval', 'Likelihood ratio']}
+            rows={cats.test.map((c) => [c.category, `${c.retracted} of ${c.papers} (${pct(c.observed_rate)})`, `${pct(c.ci[0])} to ${pct(c.ci[1])}`, num(c.likelihood_ratio, 2)])} />
+          <p className="prose-text mt-4">A likelihood ratio above 1 means the category was more common among retracted papers than among the others. Real-world rates are not shown, because this study cannot support them: its papers were matched and retractions were oversampled. A validated rate would need a representative sample of papers followed over time.</p>
         </Card>
       )}
     </div>
@@ -283,7 +283,7 @@ function Data({ m }) {
         </div>
       </Card>
       <div className={PAIR}>
-        <Card as="div"><BarList title="Papers by publication year" legend={legend} format={(v) => count(v)} note="Retracted and matched papers in the study."
+        <Card as="div"><BarList title="Papers by publication year" legend={legend} format={(v) => count(v)} note={`All ${count(study.papers)} study papers. The test year ${splits.test.years} has ${count(splits.test.n - splits.test.positives)} not retracted and ${count(splits.test.positives)} retracted, ${count(splits.test.n)} in total.`}
           items={Object.entries(study.by_year).map(([year, v]) => ({ label: year, bars: [{ name: 'Not retracted', value: v.controls, color: COOL }, { name: 'Retracted', value: v.retracted, color: WARM }] }))} /></Card>
         <Card as="div"><BarList title="Largest academic fields" format={(v) => count(v)} note={`The study covers ${study.fields} fields and ${count(study.journals)} journals.`}
           items={fields.slice(0, 10).map((f) => ({ label: f.field, bars: [{ name: 'Papers', value: f.papers, rows: [['Retracted', f.retracted]] }] }))} /></Card>

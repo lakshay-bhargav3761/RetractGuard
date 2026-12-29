@@ -3,9 +3,9 @@ import { Search } from 'lucide-react'
 import { Button, TextField } from '../ui'
 
 export const EXAMPLES = [
-  { doi: '10.1038/s41586-021-03819-2', label: 'AlphaFold (Nature, 2021)' },
   { doi: '10.1371/journal.pone.0153598', label: 'Weightlessness study (PLOS ONE, 2016)' },
-  { doi: '10.7759/cureus.28875', label: 'A retracted paper (Cureus, 2022)' },
+  { doi: '10.1371/journal.pone.0202987', label: 'A retracted paper (PLOS ONE, 2018)' },
+  { doi: '10.1038/s41586-021-03819-2', label: 'Outside the studied period: AlphaFold (Nature, 2021)' },
 ]
 
 export default function DoiForm({ busy, onSubmit, clean, isValid }) {

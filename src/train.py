@@ -46,6 +46,7 @@ from src.config import (
     DATASET_MANIFEST_PATH, EXTERNAL_FEATURES_PATH, FEATURE_COLUMNS, FEATURE_METADATA, METRICS_JSON_PATH,
     MODEL_ARTIFACT_PATH, MODELS_DIR, PROCESSED_FEATURES_PATH, SCHEMA_VERSION,
 )
+from src.eligibility import STUDY_PAPERS_PATH, doi_digest
 from src.features import compute_shap_matrix, signed_log1p
 
 logger = logging.getLogger("retractguard.train")
@@ -354,6 +355,17 @@ def shap_analysis(model: Any, X: pd.DataFrame, background: pd.DataFrame, limit: 
 # Pipeline
 # ---------------------------------------------------------------------------
 
+def study_papers(study: pd.DataFrame, external: pd.DataFrame) -> Dict[str, List[str]]:
+    held_out = study.publication_year == TEST_YEAR
+    parts = {"development": study[~held_out], "test": study[held_out], "external": external}
+    return {role: sorted(doi_digest(d) for d in part.doi) for role, part in parts.items()}
+
+
+def write_study_papers(study: pd.DataFrame, external: pd.DataFrame) -> None:
+    with open(STUDY_PAPERS_PATH, "w", encoding="utf-8", newline="\n") as handle:
+        json.dump(study_papers(study, external), handle, indent=0)
+
+
 def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
     study, external = load_dataset(PROCESSED_FEATURES_PATH), load_dataset(EXTERNAL_FEATURES_PATH)
     with open(DATASET_MANIFEST_PATH, encoding="utf-8") as handle:
@@ -486,6 +498,7 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
               pd.DataFrame({"split": "test", "group": test_sets, "retracted": y_test, **test_scores}),
               pd.DataFrame({"split": "external", "group": ext_groups, "retracted": y_ext, chosen: p_ext})]
     pd.concat(frames).to_csv(PREDICTIONS_PATH, index=False, float_format="%.6f", lineterminator="\n")
+    write_study_papers(study, external)
     trained_at = datetime.now(timezone.utc).isoformat()
     versions = {p: importlib.metadata.version(p) for p in ("scikit-learn", "xgboost", "lightgbm", "shap", "numpy", "pandas", "imbalanced-learn")}
     context = {

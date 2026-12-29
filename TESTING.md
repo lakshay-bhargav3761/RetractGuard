@@ -15,6 +15,7 @@ npm run test:e2e                        # browser tests (Edge on Windows, Chromi
 | `tests/test_features_history.py` | DOI and date parsing, point-in-time features, label rules, inclusion criteria, missing values staying missing |
 | `tests/test_ml_pipeline.py` | Group-safe folds, in-fold preprocessing, metrics against hand-worked values, SHAP additivity, cut-offs, prevalence estimates, every reported metric recomputed from saved predictions |
 | `tests/test_api.py` | Response contract, validation, error shape, rate limits, CORS, path traversal, forged reports, uploads, log privacy |
+| `tests/test_eligibility.py` | Date boundaries, inclusion rules, the same status through DOI, PDF and report, withheld scores, filled-in values, source outages, dataset counts, released imputer |
 | `tests/test_retractguard.py` | The original version 3 suite, unchanged |
 | `tests/test_api_client.py` | Timeouts, retries, unreadable answers and total failure of the scholarly services |
 | `tests/test_live.py` | One known and one unknown DOI through the real services |
@@ -40,6 +41,6 @@ With the study tables present, `src.verify` also runs the saved model again and 
 
 - Test papers and labels are invented and marked as such. They never reach the study data or a reported metric.
 - The network is blocked in tests, so an accidental request fails.
-- Browser tests use the real backend and released model. Only paper retrieval is replaced, by a fixed record.
-- One integrity test needs the study tables. It is skipped where they are absent, as in CI.
+- Browser tests use the real backend and released model. Only paper retrieval is replaced, by fixed records.
+- Two integrity tests need the study tables. They are skipped where the tables are absent, as in CI.
 - Both notebooks run from start to finish with `jupyter nbconvert --to notebook --execute --inplace notebooks/*.ipynb` after a dataset build.

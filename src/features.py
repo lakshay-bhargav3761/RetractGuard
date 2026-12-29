@@ -223,6 +223,14 @@ def compute_shap_matrix(
     }
 
 
+def imputed_values(model: Any) -> Dict[str, float]:
+    """What the saved pipeline puts in place of each missing signal (the training median)."""
+    for step in _split_pipeline(model)[0]:
+        if hasattr(step, "statistics_"):
+            return dict(zip(FEATURE_COLUMNS, (float(v) for v in step.statistics_)))
+    return {}
+
+
 def compute_model_explanations(
     model: Any,
     feature_df: pd.DataFrame,
@@ -235,6 +243,7 @@ def compute_model_explanations(
     result = compute_shap_matrix(model, feature_df, background_df)
     vector = result["values"][0]
     total = float(np.abs(vector).sum()) or 1.0
+    medians = imputed_values(model)
 
     factors: List[Dict[str, Any]] = []
     for name, contribution in zip(FEATURE_COLUMNS, vector):
@@ -247,13 +256,16 @@ def compute_model_explanations(
         else:
             direction, effect = "decreases_risk", "lowered the score"
         shown = format_feature_value(name, value)
+        filled = format_feature_value(name, medians[name]) if missing and name in medians else None
         text = (
-            f"This signal was unavailable, so the model used a typical value, which {effect}."
+            f"This signal was unavailable. The model used {filled or 'a typical value'} instead, the median of its training "
+            f"papers, which {effect}. This is not a measurement of this paper."
             if missing else f"{meta['plain_language'].rstrip('.')}: {shown}. This {effect}."
         )
         factors.append({
             "feature": name, "label": meta["label"], "group": meta["group"],
             "value": None if missing else float(value), "formatted_value": shown,
+            "imputed": missing, "imputed_value": medians.get(name) if missing else None, "formatted_imputed_value": filled,
             "availability_status": "unavailable" if missing else provenance.get(name, {}).get("status", "retrieved"),
             "source": provenance.get(name, {}).get("source") or meta["source_name"],
             "description": meta["plain_language"],
@@ -291,7 +303,7 @@ def _summarise(factors: List[Dict[str, Any]]) -> str:
     missing = sum(f["availability_status"] == "unavailable" for f in factors)
     text = ("; ".join(parts) + ".") if parts else "No signal moved the score noticeably."
     if missing:
-        text += f" {missing} of {len(factors)} signals {'was' if missing == 1 else 'were'} unavailable."
+        text += f" {missing} of {len(factors)} signals {'was' if missing == 1 else 'were'} unavailable and replaced by training medians."
     return text
 
 

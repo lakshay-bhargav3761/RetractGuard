@@ -463,13 +463,13 @@ export function ContributionChart({ factors, unit }) {
           const word = flat ? 'No effect on the score' : raised ? 'Raised the score' : 'Lowered the score'
           return (
             <li key={f.feature} tabIndex={0} className="grid gap-x-6 gap-y-2.5 rounded-md px-2 py-3.5 transition-colors hover:bg-surface-container-low sm:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] sm:items-center"
-              {...bind(<Tip title={f.label} rows={[['Value', f.formatted_value ?? 'n/a'], ['Direction', word], ['Contribution', `${contribution(f.contribution, unit)} ${shapUnit(unit)}`], ...(f.relative_share_pct != null ? [['Share of all effects', `${Math.round(f.relative_share_pct)}%`]] : [])]}>{f.description}</Tip>)}>
+              {...bind(<Tip title={f.label} rows={[[missing ? 'Original value' : 'Value', f.formatted_value ?? 'n/a'], ...(missing && f.formatted_imputed_value ? [['Filled in by the model', f.formatted_imputed_value]] : []), ['Direction', word], ['Contribution', `${contribution(f.contribution, unit)} ${shapUnit(unit)}`], ...(f.relative_share_pct != null ? [['Share of all effects', `${Math.round(f.relative_share_pct)}%`]] : [])]}>{f.description}</Tip>)}>
               <div className="min-w-0">
                 <p className="flex flex-wrap items-baseline justify-between gap-x-3 text-sm sm:justify-start">
                   <span className="font-medium">{f.label}</span>
                   <span className={missing ? 'text-outline' : 'tabular-nums text-on-surface-variant'}>{f.formatted_value}</span>
                 </p>
-                <p className="mt-0.5 text-sm leading-relaxed text-outline">{missing ? 'Unavailable, so the model used a typical value.' : f.description}</p>
+                <p className="mt-0.5 text-sm leading-relaxed text-outline">{missing ? `Not observed. The model used ${f.formatted_imputed_value ?? 'a typical value'}, the training median, so this bar does not describe the paper.` : f.description}</p>
               </div>
               <div className="flex items-center gap-3">
                 <span className="relative h-3 flex-1" aria-hidden="true">
@@ -487,7 +487,8 @@ export function ContributionChart({ factors, unit }) {
   )
 }
 
-/** A 270 degree dial. The track shows the three categories; the bright arc runs up to the score. */
+/** A 270 degree dial. The track shows the three categories; the bright arc runs up to the score.
+    Without a level the score is exploratory, and no categories are drawn. */
 export function RiskGauge({ score, level, limits }) {
   const id = useId()
   const [size, r, stroke] = [220, 88, 13]
@@ -500,14 +501,14 @@ export function RiskGauge({ score, level, limits }) {
     const [a, b] = [point(from, radius), point(to, radius)]
     return `M${a[0]} ${a[1]}A${radius} ${radius} 0 ${(to - from) * 2.7 > 180 ? 1 : 0} 1 ${b[0]} ${b[1]}`
   }
-  const bands = [['Low', 0, limits.moderate_min], ['Moderate', limits.moderate_min, limits.high_min], ['High', limits.high_min, 100]]
+  const bands = !level ? [] : [['Low', 0, limits.moderate_min], ['Moderate', limits.moderate_min, limits.high_min], ['High', limits.high_min, 100]]
   const length = (score / 100) * full
   return (
     <div className="relative mx-auto w-full max-w-[220px]" role="img" aria-labelledby={id}>
-      <span id={id} className="sr-only">{`Score ${score} on a scale from 0 to 100. Category: ${level}.`}</span>
+      <span id={id} className="sr-only">{`Score ${score} on a scale from 0 to 100. ${level ? `Category: ${level}` : 'Exploratory, no category'}.`}</span>
       <svg viewBox={`0 0 ${size} 196`} aria-hidden="true" className="h-auto w-full">
         <path d={arc(0, 100)} fill="none" stroke="#1f2633" strokeWidth={stroke} />
-        {score > 0 && <path key={score} d={arc(0, Math.max(score, 0.5))} fill="none" stroke={LEVEL_COLORS[level]} strokeWidth={stroke} strokeDasharray={`${length} ${full}`} className="gauge-arc" style={{ '--gauge-length': length }} />}
+        {score > 0 && <path key={score} d={arc(0, Math.max(score, 0.5))} fill="none" stroke={LEVEL_COLORS[level] || '#8d98a9'} strokeWidth={stroke} strokeDasharray={`${length} ${full}`} className="gauge-arc" style={{ '--gauge-length': length }} />}
         {bands.map(([name, from, to]) => <path key={name} d={arc(from + 0.5, to - 0.5, r + 13)} fill="none" stroke={LEVEL_COLORS[name]} strokeOpacity={name === level ? 1 : 0.35} strokeWidth="3" />)}
       </svg>
       <div aria-hidden="true" className="absolute inset-x-0 top-[38%] text-center">

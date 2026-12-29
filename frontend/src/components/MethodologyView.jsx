@@ -87,7 +87,13 @@ export default function MethodologyView({ metrics: m }) {
     ['What RetractGuard does', <>
       <p>RetractGuard compares a paper’s publication record with those of papers that were later retracted, and reports how similar it is. It helps people decide which papers deserve a closer look.</p>
       <p>It does not read the paper, detect misconduct or decide whether research is sound. Papers are also retracted for honest mistakes.</p></>],
-    ['How screening works', <><p>Each analysis follows the same steps. If a source has no data for a signal, the signal is shown as unavailable.</p><Pipeline /></>],
+    ['How screening works', <><p>Each analysis follows the same steps. If a source has no data for a signal, the signal is shown as unavailable.</p><Pipeline />
+      <p>The model answers one question: of the journal articles published from 2012 to 2018 and not yet retracted at 24 months, which were retracted in the next 36? Papers are therefore checked before they are scored.</p>
+      <ul className="list-disc space-y-1.5 pl-5">
+        <li><span className="font-medium text-on-surface">Score and category:</span> journal articles from 2012 to 2018 that meet the study’s criteria and have at least 13 of the 14 signals.</li>
+        <li><span className="font-medium text-on-surface">Exploratory score, no category:</span> papers from other years, with fewer than five listed references, with a placeholder date, or with 7 to 12 signals.</li>
+        <li><span className="font-medium text-on-surface">No score:</span> papers under 24 months old, with an unknown date, already retracted by month 24, that are not research articles, or with fewer than 7 signals.</li>
+      </ul></>],
     ['Data sources', <ul className="list-disc space-y-1.5 pl-5">
       <li>Retraction Watch: which papers were retracted, when and why.</li><li>OpenAlex: authors, citations, references and journals.</li>
       <li>Crossref: DOI records and editorial dates.</li><li>PubMed: received and accepted dates that Crossref lacks.</li></ul>],
@@ -128,7 +134,7 @@ export default function MethodologyView({ metrics: m }) {
     ['Explaining a score with SHAP', <><p>SHAP divides a prediction among its inputs. A positive contribution raised the score and a negative one lowered it. Contributions start from the model’s average output and add up to its output for this paper, before calibration.</p><p>SHAP explains the model, not the world. A signal that raises a score did not necessarily cause anything.</p></>],
     ['Limitations and responsible use', <ul className="list-disc space-y-1.5 pl-5">
       <li>The model misses some retracted papers and raises many false alarms{m && `: in the test set, ${pct(1 - m.headline.precision)} of flagged papers were not retracted`}. Always check a result by hand.</li>
-      <li>It was trained on papers from 2012 to 2017. Newer papers, and those under 24 months old, fall outside the tested range.</li>
+      <li>It was trained on papers from 2012 to 2017. Papers from other years get no category, and papers under 24 months old get no score.</li>
       <li>Retraction depends on scrutiny. Problems that nobody investigated are not in the data.</li>
       <li>Patterns can reflect a country, field or publisher, and not the quality of the work.</li>
       <li>Do not use a score to accuse anyone, or to decide on hiring, funding or publication.</li></ul>],

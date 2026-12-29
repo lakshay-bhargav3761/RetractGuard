@@ -14,7 +14,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
@@ -33,20 +32,16 @@ from src.config import (
     OPENALEX_BASE_URL, PREDICTION_HORIZON_DAYS, PROCESSED_DATA_DIR, PROCESSED_FEATURES_PATH, RAW_DATA_DIR,
     RETRACTION_WATCH_RAW_PATH, SCHEMA_VERSION,
 )
+from src.eligibility import MIN_REFERENCES, NOTICE_TITLE, exclusion_reason
 from src.retraction_watch import RetractionWatchIndex, get_retraction_watch_index
 
 logger = logging.getLogger("retractguard.dataset")
 
 SEED = 42
-MIN_REFERENCES = 5
 MAX_POSITIVES_PER_JOURNAL = 12
 WORK_FIELDS = (
     "id,doi,title,type,publication_date,publication_year,authorships,referenced_works,"
     "primary_location,primary_topic,open_access,ids,is_retracted"
-)
-NOTICE_TITLE = re.compile(
-    r"^\W*(correction|corrigend|errat|retraction|withdraw|expression of concern|editorial|"
-    r"letter to|reply to|response to|comment on|book review|in memoriam|obituary)", re.IGNORECASE,
 )
 
 
@@ -102,27 +97,6 @@ def fetch_works_by_doi(dois: Sequence[str]) -> Dict[str, Dict[str, Any]]:
 
     hf._run(5, process, list(hf._chunks(usable, 80)))
     return found
-
-
-def exclusion_reason(work: Optional[Dict[str, Any]]) -> Optional[str]:
-    """Inclusion criteria applied identically to retracted papers and controls."""
-    if not work:
-        return "not_in_openalex"
-    source = work["primary_location"]["source"]
-    if work.get("type") not in {"article", "review"} or source.get("type") != "journal":
-        return "not_a_journal_article"
-    pub_date = parse_date_safe(work.get("publication_date"))
-    if not pub_date or not MIN_PUBLICATION_YEAR <= pub_date.year <= MAX_PUBLICATION_YEAR:
-        return "outside_publication_years"
-    if pub_date.month == 1 and pub_date.day == 1 and not work["ids"].get("pmid"):
-        return "imprecise_publication_date"
-    if not work["authorships"]:
-        return "no_authors"
-    if len(work["referenced_works"]) < MIN_REFERENCES:
-        return "too_few_references"
-    if NOTICE_TITLE.match(work.get("title") or "") and not (work.get("title") or "").upper().startswith("RETRACTED"):
-        return "notice_or_commentary"
-    return None
 
 
 def label_window(pub_date: date) -> Tuple[date, date]:

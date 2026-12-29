@@ -8,7 +8,7 @@ Explainable screening of scholarly papers. Enter a DOI or a PDF, and RetractGuar
 
 | Page | What it offers |
 |---|---|
-| Paper Risk Scanner | Score, category, the 14 signals behind it with their sources, SHAP contributions, PDF report |
+| Paper Risk Scanner | Eligibility check, score, category, the 14 signals behind it with their sources, SHAP contributions, PDF report |
 | Model Analytics | Interactive model comparison, ROC and precision-recall curves with an adjustable cut-off, calibration, validation, SHAP, data coverage |
 | Methodology | Target, features, leakage audit, evaluation and limits in plain language |
 
@@ -45,19 +45,31 @@ The random forest is the simplest model within one standard error of the best cr
 
 What these numbers do not show:
 
-- **Real-world performance is far lower.** A quarter of the study's papers were retracted, against about 0.025% of comparable articles. At that rate, an estimated 42 in 100,000 flagged papers would later be retracted.
+- **Real-world performance is far lower.** A quarter of the study's papers were retracted, against about 0.025% of comparable articles. The score is a relative screening indicator, and no real-world probability has been validated.
 - **The fairer estimate for real use is a ROC-AUC of 0.726** (0.676 to 0.769), from a model trained only on outcomes already known when the test papers were observed.
 - **The task is harder within a journal:** ROC-AUC is 0.709 against papers from the same journal and 0.813 against papers from other journals in the same field.
 - **The test is not fully blind.** See [METHODOLOGY.md](METHODOLOGY.md#test-set-disclosure).
 
 Check every number yourself with `python -m src.verify`, which recomputes them from the saved predictions.
 
+## Which papers can be scored
+
+The model answers its question only for papers like those it was tested on, so every paper is checked first. The scanner, the API and the PDF report show the same status.
+
+| Result | Papers |
+|---|---|
+| Score and category | Journal articles from 2012 to 2018 that meet the study's criteria, with at least 13 of 14 signals |
+| Exploratory score, no category | Other years, fewer than 5 listed references, a placeholder date, or 7 to 12 signals |
+| No score | Less than 24 months old, unknown date, retracted before month 24, not a research article, or fewer than 7 signals |
+
+For every paper in the first row, the 36-month prediction window has already closed. A full result is therefore a retrospective assessment. Forecasts for newer papers are exploratory only.
+
 ## How it works
 
 ```mermaid
 flowchart LR
   A[DOI or PDF] --> B[OpenAlex, Crossref, PubMed, Retraction Watch]
-  B --> C[14 signals at month 24] --> D[Random forest] --> E[Calibration] --> F[Score and category]
+  B --> C[14 signals at month 24] --> Q{Eligible?} --> D[Random forest] --> E[Calibration] --> F[Score and category]
   D --> G[SHAP explanation] --> H[Report]
   F --> H
 ```

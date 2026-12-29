@@ -40,6 +40,7 @@ flowchart LR
 | `src/verify.py` | Recomputes the reported metrics from saved predictions and checks the data rules |
 | `src/data_pipeline.py` | Live retrieval, metadata and provenance for one DOI |
 | `src/features.py` | Feature frame, SHAP values, plain-language explanations |
+| `src/eligibility.py` | Study inclusion criteria, and whether a scanned paper gets a category, an exploratory score or no score |
 | `src/inference.py` | Loads the model bundle and builds the analysis payload |
 | `src/document_processor.py` | PDF validation, text extraction, DOI and title matching |
 | `src/report_generator.py` | PDF report |
@@ -49,11 +50,12 @@ flowchart LR
 ## Life of a DOI request
 
 1. The API validates and normalises the DOI, then applies the rate limit.
-2. OpenAlex and Crossref records are fetched in parallel. If neither knows the DOI the response is 404. If both fail it is 503.
+2. OpenAlex and Crossref records are fetched in parallel. If neither knows the DOI the response is 404. If OpenAlex fails, or both do, it is 503.
 3. The observation date is set to 24 months after publication, or today for newer papers.
 4. Six lookups run in parallel and compute the features at that date. A failed lookup leaves its feature missing and records the reason.
-5. The calibrated model returns a score. SHAP values come from the uncalibrated model inside it.
-6. The payload is signed, so that `/api/report` can refuse edited analyses.
+5. The eligibility check decides whether the paper gets a category, an exploratory score or no score.
+6. If a score is allowed, the calibrated model returns it. SHAP values come from the uncalibrated model inside it.
+7. The payload is signed, so that `/api/report` can refuse edited analyses.
 
 ## Decisions
 

@@ -47,8 +47,8 @@ export function Notice({ tone = 'info', title, children, action }) {
   const Icon = tone === 'info' ? Info : AlertCircle
   return (
     <div role={tone === 'error' ? 'alert' : 'note'}
-      className={`flex gap-3 rounded-xl border px-4 py-3.5 text-sm ${tone === 'info' ? 'border-line bg-surface-container-low' : 'border-raised/50 bg-raised/5'}`}>
-      <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${tone === 'info' ? 'text-primary' : 'text-raised-text'}`} aria-hidden="true" />
+      className={`flex gap-3 rounded-xl border px-4 py-3.5 text-sm ${{ info: 'border-line bg-surface-container-low', warning: 'border-[#bd9029]/50 bg-[#bd9029]/5' }[tone] || 'border-raised/50 bg-raised/5'}`}>
+      <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${{ info: 'text-primary', warning: 'text-[#d9ae4a]' }[tone] || 'text-raised-text'}`} aria-hidden="true" />
       <div className="min-w-0 flex-1 leading-relaxed text-on-surface-variant">
         {title && <p className="font-medium text-on-surface">{title}</p>}
         {children}
