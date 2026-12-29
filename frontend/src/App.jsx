@@ -50,6 +50,13 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [checkHealth, loadMetrics])
 
+  // The API takes a few seconds to start, so keep trying while it is offline.
+  useEffect(() => {
+    if (health.state !== 'offline') return undefined
+    const timer = setTimeout(() => { checkHealth(); loadMetrics() }, 5000)
+    return () => clearTimeout(timer)
+  }, [health, checkHealth, loadMetrics])
+
   useEffect(() => {
     document.title = `${VIEWS[view]} | RetractGuard`
   }, [view])

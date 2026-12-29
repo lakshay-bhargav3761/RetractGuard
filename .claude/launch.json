@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {"name": "retractguard-api", "runtimeExecutable": ".venv/Scripts/python", "runtimeArgs": ["-m", "backend.app"], "port": 5000},
+    {"name": "retractguard-web", "runtimeExecutable": "npm", "runtimeArgs": ["--prefix", "frontend", "run", "dev"], "port": 5173}
+  ]
+}

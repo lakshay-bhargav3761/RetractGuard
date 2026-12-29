@@ -1,0 +1,292 @@
+{
+  "schema_version": "4.0.0",
+  "built_at": "2026-12-29T13:09:42.174098+00:00",
+  "seed": 42,
+  "target_definition": {
+    "observation_lag_days": 730,
+    "horizon_days": 1095,
+    "label_complete_through": "2023-12-31",
+    "statement": "Given what was known 24 months after publication, will the paper be retracted within the next 36 months?"
+  },
+  "retraction_watch": {
+    "sha256": "cee7617c4e1e4d86368339004a549583559645756813b7055032998a04282e18",
+    "rows": 52982,
+    "latest_retraction": "2024-04-23"
+  },
+  "sources": [
+    "Retraction Watch",
+    "OpenAlex",
+    "Crossref",
+    "PubMed"
+  ],
+  "criteria": {
+    "min_references": 5,
+    "max_positives_per_journal": 12
+  },
+  "selection_flow": {
+    "candidate_positives_in_window": 4016,
+    "control_excluded.imprecise_publication_date": 416,
+    "control_excluded.no_authors": 5,
+    "control_excluded.not_a_journal_article": 81,
+    "control_excluded.notice_or_commentary": 5,
+    "control_excluded.retracted_before_observation": 4,
+    "control_excluded.retracted_in_horizon": 27,
+    "control_excluded.retraction_date_unknown": 9,
+    "control_excluded.too_few_references": 26,
+    "dated_journal_retractions": 32443,
+    "journal_controls_short": 153,
+    "journal_samples_unavailable": 31,
+    "positive_excluded.imprecise_publication_date": 45,
+    "positive_excluded.journal_cap_reached": 66,
+    "positive_excluded.no_authors": 5,
+    "positive_excluded.not_a_journal_article": 54,
+    "positive_excluded.not_in_openalex": 9,
+    "positive_excluded.notice_or_commentary": 7,
+    "positive_excluded.outside_publication_years": 12,
+    "positive_excluded.retracted_after_horizon": 50,
+    "positive_excluded.retracted_before_observation": 69,
+    "positive_excluded.too_few_references": 61,
+    "positives_in_exact_window": 3480,
+    "retraction_watch_rows": 52982
+  },
+  "population_estimate": {
+    "retracted_in_window": 3480,
+    "comparable_articles": 14007313,
+    "rate": 0.0002484
+  },
+  "study": {
+    "papers": 2000,
+    "retracted": 500,
+    "controls": 1500,
+    "journals": 850,
+    "fields": 25,
+    "publication_years": [
+      2012,
+      2018
+    ],
+    "by_year": {
+      "2012": {
+        "retracted": 49,
+        "controls": 147
+      },
+      "2013": {
+        "retracted": 38,
+        "controls": 114
+      },
+      "2014": {
+        "retracted": 49,
+        "controls": 147
+      },
+      "2015": {
+        "retracted": 67,
+        "controls": 201
+      },
+      "2016": {
+        "retracted": 63,
+        "controls": 189
+      },
+      "2017": {
+        "retracted": 79,
+        "controls": 237
+      },
+      "2018": {
+        "retracted": 155,
+        "controls": 465
+      }
+    },
+    "match_types": {
+      "journal_year": 847,
+      "field_year": 653,
+      "case": 500
+    },
+    "missingness": {
+      "author_count": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "max_author_works": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.6,
+        "control_pct": 0.1
+      },
+      "mean_author_works": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.6,
+        "control_pct": 0.1
+      },
+      "prior_author_retractions": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.6,
+        "control_pct": 0.1
+      },
+      "cited_by_count": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "recent_citations_12m": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "prior_citations_12m": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "citation_activity_delta": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "self_citation_ratio": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.6,
+        "control_pct": 0.1
+      },
+      "coauthor_degree_centrality": {
+        "missing_pct": 0.3,
+        "retracted_pct": 0.8,
+        "control_pct": 0.1
+      },
+      "coauthor_clustering_coeff": {
+        "missing_pct": 0.3,
+        "retracted_pct": 0.8,
+        "control_pct": 0.1
+      },
+      "journal_retraction_rate": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "review_turnaround_days": {
+        "missing_pct": 46.2,
+        "retracted_pct": 37.4,
+        "control_pct": 49.2
+      },
+      "is_open_access": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      }
+    }
+  },
+  "external": {
+    "papers": 480,
+    "retracted": 120,
+    "controls": 360,
+    "journals": 433,
+    "fields": 26,
+    "publication_years": [
+      2012,
+      2018
+    ],
+    "by_year": {
+      "2012": {
+        "retracted": 8,
+        "controls": 24
+      },
+      "2013": {
+        "retracted": 8,
+        "controls": 24
+      },
+      "2014": {
+        "retracted": 12,
+        "controls": 36
+      },
+      "2015": {
+        "retracted": 10,
+        "controls": 30
+      },
+      "2016": {
+        "retracted": 13,
+        "controls": 39
+      },
+      "2017": {
+        "retracted": 24,
+        "controls": 72
+      },
+      "2018": {
+        "retracted": 45,
+        "controls": 135
+      }
+    },
+    "match_types": {
+      "random_year": 360,
+      "case": 120
+    },
+    "missingness": {
+      "author_count": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "max_author_works": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.0,
+        "control_pct": 0.3
+      },
+      "mean_author_works": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.0,
+        "control_pct": 0.3
+      },
+      "prior_author_retractions": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.0,
+        "control_pct": 0.3
+      },
+      "cited_by_count": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "recent_citations_12m": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "prior_citations_12m": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "citation_activity_delta": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "self_citation_ratio": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.0,
+        "control_pct": 0.3
+      },
+      "coauthor_degree_centrality": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.0,
+        "control_pct": 0.3
+      },
+      "coauthor_clustering_coeff": {
+        "missing_pct": 0.2,
+        "retracted_pct": 0.0,
+        "control_pct": 0.3
+      },
+      "journal_retraction_rate": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      },
+      "review_turnaround_days": {
+        "missing_pct": 63.1,
+        "retracted_pct": 46.7,
+        "control_pct": 68.6
+      },
+      "is_open_access": {
+        "missing_pct": 0.0,
+        "retracted_pct": 0.0,
+        "control_pct": 0.0
+      }
+    }
+  }
+}
