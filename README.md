@@ -4,10 +4,13 @@ Explainable screening of scholarly papers. Enter a DOI or a PDF, and RetractGuar
 
 > A statistical indicator, not proof of misconduct and not a prediction guarantee. See [LIMITATIONS.md](LIMITATIONS.md).
 
+![Homepage](docs/images/home.png)
+
 ![Analysis of one paper](docs/images/result.png)
 
 | Page | What it offers |
 |---|---|
+| Home | What the tool does, how it works, the headline test results from the API, and its limits |
 | Paper Risk Scanner | Eligibility check, score, category, the 14 signals behind it with their sources, SHAP contributions, PDF report |
 | Model Analytics | Interactive model comparison, ROC and precision-recall curves with an adjustable cut-off, calibration, validation, SHAP, data coverage |
 | Methodology | Target, features, leakage audit, evaluation and limits in plain language |

@@ -231,3 +231,19 @@ test('a filled-in value is never presented as a measurement', () => {
   fireEvent.focus(screen.getByRole('listitem'))
   expect(screen.getByRole('tooltip').textContent).toMatch(/Original valueUnavailable.*Filled in by the model96 days/)
 })
+
+test('the homepage opens first, and shows loading and failure instead of invented results', async () => {
+  let answer
+  fetch.mockImplementation((url) => (url.endsWith('/health') ? reply({ model_loaded: true }) : new Promise((resolve) => { answer = resolve })))
+  render(<App />)
+  expect(screen.getByRole('heading', { level: 1 }).textContent).toMatch(/Understand Research Retraction Risk/)
+  expect(screen.getAllByRole('link', { name: 'Get Started' }).every((a) => a.getAttribute('href') === '#scanner')).toBe(true)
+  expect(screen.getByText('Illustrative interface preview')).toBeTruthy()
+  const section = screen.getByRole('region', { name: /Measured Machine Learning Performance/ })
+  expect(section.textContent).toMatch(/Loading the evaluation results/)
+  await act(async () => answer(await reply({ error: 'Not available yet.' }, 503)))
+  expect(section.textContent).toMatch(/results are unavailable.*Not available yet/)
+  expect(section.textContent).not.toMatch(/\d\.\d/)
+  await userEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(section.textContent).toMatch(/Loading the evaluation results/)
+})

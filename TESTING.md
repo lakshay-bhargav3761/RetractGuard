@@ -19,8 +19,8 @@ npm run test:e2e                        # browser tests (Edge on Windows, Chromi
 | `tests/test_retractguard.py` | The original version 3 suite, unchanged |
 | `tests/test_api_client.py` | Timeouts, retries, unreadable answers and total failure of the scholarly services |
 | `tests/test_live.py` | One known and one unknown DOI through the real services |
-| `frontend/tests/unit` | Scanner workflow, validation, errors, upload progress, PDF review, chart tooltips by mouse and keyboard, metric switching, error boundary |
-| `frontend/tests/e2e` | Complete workflows, charts against API values, the cut-off slider, keyboard use, WCAG A and AA checks with axe, layout at 360, 768 and 1280 px |
+| `frontend/tests/unit` | Scanner workflow, validation, errors, upload progress, PDF review, chart tooltips by mouse and keyboard, metric switching, error boundary, homepage loading and error states |
+| `frontend/tests/e2e` | Complete workflows, homepage and navigation links, charts against API values, the cut-off slider, keyboard use, WCAG A and AA checks with axe, layout at 360, 768 and 1280 px |
 
 ## Other checks
 

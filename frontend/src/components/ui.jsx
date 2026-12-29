@@ -1,5 +1,5 @@
 import React, { useId, useRef, useState } from 'react'
-import { AlertCircle, ChevronDown, Info, Loader2 } from 'lucide-react'
+import { AlertCircle, ChevronDown, Info, Loader2, ShieldCheck } from 'lucide-react'
 
 const BUTTONS = {
   primary: 'bg-primary text-surface hover:bg-on-surface disabled:hover:bg-primary',
@@ -7,12 +7,14 @@ const BUTTONS = {
   quiet: 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container',
 }
 
+const BUTTON = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium transition-colors'
+
 export function Button({ variant = 'primary', busy = false, icon: Icon, children, className = '', disabled, ...props }) {
   return (
     <button
       type="button"
       disabled={disabled || busy}
-      className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${BUTTONS[variant]} ${className}`}
+      className={`${BUTTON} disabled:cursor-not-allowed disabled:opacity-50 ${BUTTONS[variant]} ${className}`}
       {...props}
     >
       {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : Icon && <Icon className="h-4 w-4" aria-hidden="true" />}
@@ -20,6 +22,18 @@ export function Button({ variant = 'primary', busy = false, icon: Icon, children
     </button>
   )
 }
+
+/** A link that looks like a button, for moving to another page. */
+export const ButtonLink = ({ variant = 'primary', className = '', children, ...props }) => (
+  <a className={`${BUTTON} ${BUTTONS[variant]} ${className}`} {...props}>{children}</a>
+)
+
+export const Brand = () => (
+  <a href="#home" className="flex min-h-14 w-fit items-center gap-2.5 text-base font-semibold">
+    <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-primary/30 bg-primary/10"><ShieldCheck className="h-[18px] w-[18px] text-primary" aria-hidden="true" /></span>
+    RetractGuard
+  </a>
+)
 
 export function TextField({ label, hint, error, className = '', mono = false, ...props }) {
   const id = useId()

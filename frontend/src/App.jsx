@@ -1,4 +1,6 @@
 import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import Footer from './components/Footer'
+import HomeView from './components/HomeView'
 import Navbar from './components/Navbar'
 import ScannerView from './components/ScannerView'
 import { ErrorBoundary, Skeleton } from './components/ui'
@@ -9,13 +11,14 @@ const AnalyticsView = lazy(() => import('./components/AnalyticsView'))
 const MethodologyView = lazy(() => import('./components/MethodologyView'))
 
 const VIEWS = {
+  home: 'Home',
   scanner: 'Paper Risk Scanner',
   analytics: 'Model Analytics',
   methodology: 'Methodology',
 }
 const viewFromHash = () => {
   const id = window.location.hash.replace(/^#\/?/, '')
-  return VIEWS[id] ? id : 'scanner'
+  return VIEWS[id] ? id : 'home'
 }
 
 export default function App() {
@@ -52,7 +55,7 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [checkHealth])
 
-  // The scanner does not need the evaluation results, so they are fetched on the first visit elsewhere.
+  // The scanner does not need the evaluation results, so they are fetched only for the other pages.
   useEffect(() => {
     if (view !== 'scanner' && metrics.state === 'idle') loadMetrics()
   }, [view, metrics.state, loadMetrics])
@@ -65,7 +68,7 @@ export default function App() {
   }, [health, metrics.state, checkHealth, loadMetrics])
 
   useEffect(() => {
-    document.title = `${VIEWS[view]} | RetractGuard`
+    document.title = view === 'home' ? 'RetractGuard | Explainable retraction risk screening' : `${VIEWS[view]} | RetractGuard`
   }, [view])
 
   return (
@@ -80,17 +83,13 @@ export default function App() {
         <div hidden={view !== 'scanner'}><ScannerView maxUploadMb={health.data?.max_upload_mb ?? 20} /></div>
         <ErrorBoundary key={view}>
           <Suspense fallback={<div aria-busy="true"><Skeleton className="h-8 w-64" /><Skeleton className="mt-8 h-80 w-full" /></div>}>
+            {view === 'home' && <HomeView metrics={metrics} onRetry={loadMetrics} />}
             {view === 'analytics' && <AnalyticsView metrics={metrics} onRetry={loadMetrics} />}
             {view === 'methodology' && <MethodologyView metrics={metrics.data} />}
           </Suspense>
         </ErrorBoundary>
       </main>
-      <footer className="border-t border-line">
-        <p className="mx-auto max-w-6xl px-4 py-6 text-sm leading-relaxed text-outline sm:px-6">
-          RetractGuard estimates statistical patterns linked to retraction. It does not detect misconduct. Data from
-          Retraction Watch, OpenAlex, Crossref and PubMed.
-        </p>
-      </footer>
+      <Footer views={VIEWS} />
     </div>
   )
 }

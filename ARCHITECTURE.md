@@ -45,7 +45,7 @@ flowchart LR
 | `src/document_processor.py` | PDF validation, text extraction, DOI and title matching |
 | `src/report_generator.py` | PDF report |
 | `backend/` | HTTP API, structured logs, runtime counters, payload signatures, WSGI entry point |
-| `frontend/src/` | React app: scanner, analytics, methodology |
+| `frontend/src/` | React app: home (the default page), scanner, analytics, methodology |
 
 ## Life of a DOI request
 
@@ -62,7 +62,7 @@ flowchart LR
 - **One feature implementation.** Training on batch code and serving with different code is a common source of silent errors. Here a live request is a batch of one.
 - **Missing stays missing.** The API client returns errors, not empty results. A count that could not be retrieved is never turned into 0.
 - **A versioned bundle.** The model file carries its schema, feature order, thresholds, calibration, library versions and test results. The API refuses a bundle whose schema differs from the code.
-- **Evaluation is data.** The interface draws every number and chart from `models/model_metrics.json`, which training writes. No metric is typed into the frontend.
+- **Evaluation is data.** The interface draws every number and chart from `models/model_metrics.json`, which training writes. No metric is typed into the frontend. The sample result on the homepage is invented and labelled as an illustrative preview.
 - **Files, not a database.** The app stores no user data. Uploaded PDFs are deleted after extraction, and only public API responses are cached.
 
 ## Known constraints
