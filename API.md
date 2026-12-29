@@ -42,11 +42,22 @@ curl -X POST localhost:5000/api/predict -H "Content-Type: application/json" -d '
 | `observation` | Date the signals describe, and whether the paper is inside the tested range |
 | `prediction` | `risk_score` (0 to 100), `calibrated_probability`, `risk_level`, thresholds, model and version, test evidence for the category, disclaimer |
 | `data_completeness` | How many of the 14 signals were available |
-| `explanations` | Signed SHAP contributions with plain-language text |
+| `explanations` | Signed SHAP contributions with plain-language text, `base_value`, and `model_output` before calibration |
 | `signals` | Every signal with value, source and reason if unavailable, in three groups |
 | `signature` | Needed by `/report` |
 
 `calibrated_probability` is calibrated to the study, which over-samples retractions. It is not a real-world probability. See [METHODOLOGY.md](METHODOLOGY.md).
+
+## GET /metrics
+
+The content of `models/model_metrics.json`. The charts in the interface use only this.
+
+Changed in 4.1, all additions except the first:
+
+- `model_comparison[].curves`: each point is now `[x, y, threshold]` instead of `[x, y]`. The interface needs the cut-off behind each point. The first two values are unchanged.
+- `model_comparison[].operating_points`: `[threshold, true positives, false positives]` for cut-offs from 0 to 1.
+- `model_version`, `evaluation_config` (seed, folds, resamples, data checksums), `subgroups`, `categories.score_histogram`, `dataset.external_overlap`, `robustness.missingness_audit`.
+- `likelihood_ratio` and `estimated_rate` for each risk category, also in `/predict` under `category_evidence`.
 
 ## POST /upload and /analyze-document
 

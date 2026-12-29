@@ -8,10 +8,12 @@ export default {
   theme: {
     extend: {
       colors: {
-        "surface": "#0f131d",
-        "surface-dim": "#0f131d",
+        "surface": "#0b0f17",
+        "surface-dim": "#0b0f17",
+        "card": "#111620",
+        "line": "#232a38",
         "surface-bright": "#353944",
-        "surface-container-lowest": "#0a0e18",
+        "surface-container-lowest": "#0b0f17",
         "surface-container-low": "#171b26",
         "surface-container": "#1c1f2a",
         "surface-container-high": "#262a35",
@@ -41,14 +43,16 @@ export default {
         "raised": "#d9784a",
         "raised-text": "#eba07c",
         "lowered": "#3f93d6",
-        "tone-low": "#5aa897",
-        "tone-moderate": "#cfa14a",
-        "tone-high": "#d9784a"
+        "tone-low": "#26a98c",
+        "tone-moderate": "#bd9029",
+        "tone-high": "#d64f66",
+        "tone-high-text": "#f0899a"
       },
       fontFamily: {
         sans: ["Inter", "sans-serif"],
         mono: ["JetBrains Mono", "monospace"]
-      }
+      },
+      boxShadow: { card: "0 1px 0 rgba(255,255,255,0.03) inset, 0 12px 32px -20px rgba(0,0,0,0.7)" }
     }
   },
   plugins: [],

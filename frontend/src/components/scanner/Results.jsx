@@ -1,11 +1,9 @@
 import React, { useState } from 'react'
 import { Download, ExternalLink } from 'lucide-react'
 import { downloadReport } from '../../lib/api'
-import { count, dateTime, longDate, num, pct, range } from '../../lib/format'
-import { Button, Disclosure, Facts, Notice, Section } from '../ui'
-
-const TONE = { Low: ['bg-tone-low', 'text-tone-low'], Moderate: ['bg-tone-moderate', 'text-tone-moderate'], High: ['bg-tone-high', 'text-raised-text'] }
-const RULE = 'mt-12 border-t border-outline-variant/50 pt-10'
+import { contribution, count, dateTime, longDate, num, oneIn, pct, range, shapUnit } from '../../lib/format'
+import { ContributionChart, RiskGauge } from '../charts/charts'
+import { Button, Card, Disclosure, Facts, Notice, RiskLevel } from '../ui'
 
 function PaperInformation({ meta, input }) {
   const sources = meta.metadata_sources || []
@@ -13,9 +11,9 @@ function PaperInformation({ meta, input }) {
     : meta.retrieval_status === 'partial' ? `Confirmed in ${sources.find((s) => s === 'OpenAlex' || s === 'Crossref')} only` : 'Not confirmed. Details come from the PDF.'
   const notice = meta.known_retraction_notice
   return (
-    <section aria-labelledby="paper-title" className="mt-14">
+    <Card aria-labelledby="paper-title">
       <h2 id="paper-title" className="text-xl font-semibold leading-snug sm:text-2xl">{meta.title || 'Untitled document'}</h2>
-      <p className="mt-2 leading-relaxed text-on-surface-variant">{meta.authors_display || 'Authors unavailable'}</p>
+      <p className="mt-2 text-sm leading-relaxed text-on-surface-variant">{meta.authors_display || 'Authors unavailable'}</p>
       {notice && (
         <div className="mt-5">
           <Notice tone="error" title={notice.retraction_nature === 'Retraction' ? 'This paper has been retracted' : `Retraction Watch notice: ${notice.retraction_nature}`}>
@@ -23,134 +21,115 @@ function PaperInformation({ meta, input }) {
           </Notice>
         </div>
       )}
-      <div className="mt-6">
-        <Facts items={[
+      <div className="mt-5 border-t border-line pt-5">
+        <Facts className="grid-cols-1 sm:grid-cols-3" items={[
           ['Journal', meta.journal], ['Published', meta.publication_date ? longDate(meta.publication_date) : meta.publication_year],
           ['DOI', meta.doi && (
-            <a href={`https://doi.org/${meta.doi}`} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1.5 break-all text-primary underline decoration-primary/40 underline-offset-4 hover:decoration-primary">
-              {meta.doi}<ExternalLink className="h-3.5 w-3.5 shrink-0" aria-label="(opens in a new tab)" />
+            <a href={`https://doi.org/${meta.doi}`} target="_blank" rel="noreferrer" className="break-all text-primary underline decoration-primary/40 underline-offset-4 hover:decoration-primary">
+              {meta.doi}<ExternalLink className="ml-1.5 inline h-3.5 w-3.5" aria-label="(opens in a new tab)" />
             </a>)],
           ['Verification', verified], ['Publisher', meta.publisher], ['Read from', input === 'pdf' ? 'Uploaded PDF' : 'DOI lookup'],
         ]} />
       </div>
-    </section>
-  )
-}
-
-function Scale({ score, limits, level }) {
-  const edges = [['Low', 0, limits.moderate_min], ['Moderate', limits.moderate_min, limits.high_min], ['High', limits.high_min, 100]]
-  return (
-    <div className="mt-6" role="img" aria-label={`Score ${score} on a scale from 0 to 100. Category: ${level}.`}>
-      <div className="relative">
-        <div className="flex h-2 gap-0.5 overflow-hidden rounded-full">
-          {edges.map(([name, from, to]) => <span key={name} style={{ width: `${to - from}%` }} className={`${TONE[name][0]} ${name === level ? 'opacity-90' : 'opacity-25'}`} />)}
-        </div>
-        <span style={{ left: `${Math.min(99.4, Math.max(0.6, score))}%` }} className="absolute -top-1.5 h-5 w-1 -translate-x-1/2 rounded bg-on-surface ring-2 ring-surface" />
-      </div>
-      <div className="mt-2 flex text-xs">
-        {edges.map(([name, from, to]) => <span key={name} style={{ width: `${to - from}%` }} className={name === level ? 'font-medium text-on-surface' : 'text-outline'}>{name} {from > 0 && <span className="hidden sm:inline">from {from}</span>}</span>)}
-      </div>
-    </div>
+    </Card>
   )
 }
 
 function RiskResult({ prediction, completeness, observation }) {
   const evidence = prediction.category_evidence
   const context = prediction.evaluation_context
+  const level = prediction.risk_level
+  const limits = prediction.operating_thresholds
+  const share = completeness.available_count / completeness.total_count
   return (
-    <section aria-labelledby="risk-title" className={RULE}>
-      <h2 id="risk-title" className="text-lg font-semibold">Retraction Risk Indicator</h2>
-      <p className="mt-4 flex flex-wrap items-baseline gap-x-3">
-        <span className="text-5xl font-semibold tabular-nums">{num(prediction.risk_score, 1)}</span>
-        <span className="text-outline">out of 100</span>
-        <span className={`text-xl font-medium ${TONE[prediction.risk_level][1]}`}>{prediction.risk_level}</span>
-      </p>
-      <Scale score={prediction.risk_score} limits={prediction.operating_thresholds} level={prediction.risk_level} />
-      <p className="mt-6 max-w-prose leading-relaxed text-on-surface-variant">{prediction.guidance}</p>
-      <p className="mt-3 max-w-prose text-sm leading-relaxed text-outline">{prediction.disclaimer}</p>
-      {!observation.within_validated_range && <div className="mt-6"><Notice title="Outside the range the model was tested on"><p>{observation.note}</p></Notice></div>}
-      <div className="mt-8">
-        <Facts items={[
-          ['Data completeness', `${completeness.available_count} of ${completeness.total_count} signals available. This describes the inputs, not the model’s certainty.`],
-          ['Signals measured on', observation.observation_date ? `${longDate(observation.observation_date)}${observation.within_validated_range ? `. ${observation.note}` : ''}` : 'Unavailable'],
-          ['Model', prediction.model_name], ['Analysed', dateTime(prediction.prediction_timestamp)],
-        ]} />
+    <Card title="Retraction Risk Indicator">
+      <div className="grid gap-8 sm:grid-cols-[220px_minmax(0,1fr)] sm:items-center">
+        <div className="text-center">
+          <RiskGauge score={prediction.risk_score} level={level} limits={limits} />
+          <RiskLevel level={level} className="-mt-3 text-lg" />
+          <p className="mt-1 text-xs text-outline">Moderate starts at {limits.moderate_min}, High at {limits.high_min}</p>
+        </div>
+        <div>
+          <p className="leading-relaxed">{prediction.guidance}</p>
+          <p className="mt-3 text-sm leading-relaxed text-outline">{prediction.disclaimer}</p>
+          <div className="mt-6">
+            <div className="flex justify-between gap-4 text-sm"><span className="text-outline">Data completeness</span><span>{completeness.available_count} of {completeness.total_count} signals available</span></div>
+            <div className="mt-2 flex gap-1" aria-hidden="true">
+              {Array.from({ length: completeness.total_count }, (_, i) => <span key={i} className={`h-1.5 flex-1 rounded-full ${i < share * completeness.total_count ? 'bg-primary' : 'bg-surface-container-highest'}`} />)}
+            </div>
+            <p className="mt-2 text-xs text-outline">This describes the inputs, not the model’s certainty.</p>
+          </div>
+          <div className="mt-6">
+            <Facts items={[
+              ['Signals measured on', longDate(observation.observation_date)], ['Analysed', dateTime(prediction.prediction_timestamp)],
+              ['Model', prediction.model_name], ['Model version', prediction.model_trained_at ? `${prediction.app_version}, trained ${longDate(prediction.model_trained_at)}` : prediction.app_version],
+            ]} />
+          </div>
+        </div>
       </div>
       <div className="mt-6">
+        <Notice title={observation.within_validated_range ? undefined : 'Outside the range the model was tested on'}><p>{observation.note}</p></Notice>
+      </div>
+      <div className="mt-2 border-t border-line pt-1">
         <Disclosure title="What does this category mean in practice?">
-          <div className="max-w-prose space-y-3 text-sm leading-relaxed text-on-surface-variant">
+          <div className="prose-text space-y-3">
             {evidence?.papers ? (
-              <p>In the test set, {evidence.retracted} of {evidence.papers} papers in the {prediction.risk_level.toLowerCase()} category were later retracted ({pct(evidence.observed_rate)}, 95% interval {pct(evidence.ci[0])} to {pct(evidence.ci[1])}).</p>
+              <p>In the test set, {evidence.retracted} of {evidence.papers} papers in the {level.toLowerCase()} category were later retracted ({pct(evidence.observed_rate)}, 95% interval {pct(evidence.ci[0])} to {pct(evidence.ci[1])}).</p>
             ) : <p>No test paper fell into this category, so its real retraction rate is unknown.</p>}
             <p>The study deliberately includes far more retracted papers than exist in the literature{context ? `: ${pct(context.prevalence)} of its test papers` : ''}. Real-world rates are much lower in every category, so do not read the score as a probability.</p>
+            {evidence?.estimated_rate != null && <p>A rough estimate for papers in this category outside the study is {oneIn(evidence.estimated_rate)}. It assumes that study papers resemble the wider literature, which has not been tested.</p>}
             {context && <p>Across {context.evaluated_on}, the model reached a ROC-AUC of {num(context.roc_auc, 2)} (95% interval {range(context.roc_auc_ci)}). A value of 0.5 is guessing and 1 is perfect.</p>}
           </div>
         </Disclosure>
       </div>
-    </section>
+    </Card>
   )
 }
 
-function Contributions({ factors, unit }) {
-  const largest = Math.max(...factors.map((f) => f.abs_contribution), 1e-9)
-  return (
-    <ul className="divide-y divide-outline-variant/40">
-      {factors.map((factor) => {
-        const raised = factor.contribution > 0
-        const width = `${(50 * factor.abs_contribution) / largest}%`
-        return (
-          <li key={factor.feature} className="grid gap-x-6 gap-y-2 py-4 sm:grid-cols-[1fr_13rem] sm:items-center">
-            <div>
-              <p className="text-sm font-medium">{factor.label}</p>
-              <p className="mt-0.5 text-sm leading-relaxed text-on-surface-variant">{factor.explanation}</p>
-            </div>
-            <div className="flex items-center gap-3">
-              <span className="relative h-2.5 flex-1" aria-hidden="true">
-                <span className="absolute left-1/2 top-[-4px] h-[18px] w-px bg-outline-variant" />
-                <span style={{ width, [raised ? 'left' : 'right']: '50%' }} className={`absolute h-full ${raised ? 'rounded-r bg-raised' : 'rounded-l bg-lowered'}`} />
-              </span>
-              <span className="w-14 text-right text-sm tabular-nums" title={`SHAP contribution in ${unit}`}>
-                <span className="sr-only">{raised ? 'Raised' : 'Lowered'} the score by </span>{raised ? '+' : ''}{factor.contribution.toFixed(2)}
-              </span>
-            </div>
-          </li>
-        )
-      })}
-    </ul>
-  )
-}
-
-function Explanation({ data }) {
+function Explanation({ data, score }) {
   const [all, setAll] = useState(false)
+  const points = data.unit === 'probability'
   return (
-    <Section title="What influenced this assessment?" intro={data.summary} className={RULE}>
-      <div className="flex justify-end gap-5 text-xs text-on-surface-variant" aria-hidden="true">
+    <Card title="What influenced this assessment?" intro={data.summary}>
+      <div className="mb-1 flex flex-wrap gap-x-5 gap-y-1 text-xs text-on-surface-variant sm:justify-end" aria-hidden="true">
         <span className="flex items-center gap-2"><span className="h-2 w-4 rounded bg-lowered" />Lowered the score</span>
         <span className="flex items-center gap-2"><span className="h-2 w-4 rounded bg-raised" />Raised the score</span>
+        <span className="text-outline">in {shapUnit(data.unit)}</span>
       </div>
-      <Contributions factors={all ? data.all_factors : data.factors} unit={data.unit} />
+      <ContributionChart factors={all ? data.all_factors : data.factors} unit={data.unit} />
       <Button variant="secondary" className="mt-3" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show main signals' : `Show all ${data.all_factors.length} signals`}</Button>
-      <p className="mt-5 max-w-prose text-sm leading-relaxed text-outline">{data.caveat}</p>
-    </Section>
+      {points && data.model_output != null && (
+        <p className="prose-text mt-5">
+          How it adds up: an average paper starts at {contribution(data.base_value, data.unit).replace('+', '')}. All signals together move this one to {contribution(data.model_output, data.unit).replace('+', '')}. Calibration then turns that into the score of {num(score, 1)}.
+        </p>
+      )}
+      <p className="mt-3 max-w-prose text-sm leading-relaxed text-outline">{data.caveat}</p>
+    </Card>
   )
 }
 
 function SignalSection({ title, section, children }) {
   const missing = section.items.filter((i) => i.status === 'unavailable').length
   return (
-    <Disclosure title={title} summary={missing ? `${missing} unavailable` : 'All available'}>
+    <Disclosure title={title} summary={missing ? `${section.items.length} signals, ${missing} unavailable` : `${section.items.length} signals`}>
       {children}
-      <dl className="divide-y divide-outline-variant/30">
-        {section.items.map((item) => (
-          <div key={item.key} className="grid gap-x-6 gap-y-1 py-3.5 sm:grid-cols-[1fr_auto]">
-            <dt>
-              <span className="text-sm font-medium">{item.label}</span>
-              <span className="mt-0.5 block max-w-prose text-sm leading-relaxed text-on-surface-variant">{item.description}</span>
-              <span className="mt-0.5 block text-xs leading-relaxed text-outline">{item.note || `Measured at: ${item.measured_at.toLowerCase()}. Source: ${item.source}.`}</span>
-            </dt>
-            <dd className={`text-sm tabular-nums sm:text-right ${item.status === 'unavailable' ? 'text-outline' : 'font-medium'}`}>{item.display_value}</dd>
-          </div>
-        ))}
+      <dl className="grid gap-3 sm:grid-cols-2">
+        {section.items.map((item) => {
+          const gone = item.status === 'unavailable'
+          return (
+            <div key={item.key} className={`rounded-lg border px-4 py-3.5 ${gone ? 'border-dashed border-outline-variant' : 'border-line bg-surface'}`}>
+              <dt className="flex items-start justify-between gap-4">
+                <span className="text-sm font-medium">{item.label}</span>
+                <span className={`shrink-0 text-right tabular-nums ${gone ? 'text-sm text-outline' : 'text-lg font-semibold leading-tight'}`}>{item.display_value}</span>
+              </dt>
+              <dd className="mt-1.5 text-sm leading-relaxed text-on-surface-variant">
+                {item.description}
+                {item.note && <span className="mt-1 block text-xs leading-relaxed text-on-surface-variant">{item.note}</span>}
+                <span className="mt-1 block text-xs leading-relaxed text-outline">{`Measured at: ${item.measured_at.toLowerCase()}. Source: ${item.source}.`}</span>
+              </dd>
+            </div>
+          )
+        })}
       </dl>
     </Disclosure>
   )
@@ -173,33 +152,35 @@ function Report({ result }) {
     }
   }
   return (
-    <Section title="Report" intro="A PDF with the paper’s details, the score, its explanation, every signal and the limitations." className={RULE}>
-      <Button icon={Download} busy={state.busy} onClick={save}>Download PDF report</Button>
-      {state.error && <p role="alert" className="mt-3 text-sm text-raised-text">{state.error}</p>}
-    </Section>
+    <Card title="Report" intro="A PDF with the paper’s details, the score, its explanation, every signal and the limitations."
+      action={<Button icon={Download} busy={state.busy} onClick={save}>Download PDF report</Button>}>
+      {state.error && <p role="alert" className="text-sm text-raised-text">{state.error}</p>}
+    </Card>
   )
 }
 
 export default function Results({ result }) {
   const { paper_metadata: meta, prediction, data_completeness: completeness, explanations, signals, observation } = result
   const { author_signals: authors, citation_network: network, journal_metadata: journal } = signals
-  const context = 'mb-2 max-w-prose text-sm leading-relaxed text-on-surface-variant'
+  const context = 'prose-text mb-4'
   return (
-    <article>
+    <article className="rise mt-6 space-y-6">
       <PaperInformation meta={meta} input={result.input_mode} />
       <RiskResult prediction={prediction} completeness={completeness} observation={observation} />
-      <Explanation data={explanations} />
-      <Section title="Technical signals" intro="Every input the model received, with its source." className={RULE}>
-        <SignalSection title="Author Signals" section={authors}>
-          {authors.authors_truncated && <p className={context}>For large teams, only the first nine authors and the last author are looked up.</p>}
-        </SignalSection>
-        <SignalSection title="Citation Network" section={network}>
-          {network.latest_window && <p className={context}>Latest window: {longDate(network.latest_window.start)} to {longDate(network.latest_window.end)}. Previous window: the 12 months before that.</p>}
-        </SignalSection>
-        <SignalSection title="Journal & Publication Metadata" section={journal}>
-          {journal.prior_journal_works != null && <p className={context}>{journal.journal_name}: {count(journal.prior_journal_retractions)} retractions among {count(journal.prior_journal_works)} earlier papers.</p>}
-        </SignalSection>
-      </Section>
+      <Explanation data={explanations} score={prediction.risk_score} />
+      <Card title="Technical signals" intro="Every input the model received, with its source. A dashed box means the value is unavailable, which is not the same as zero.">
+        <div className="-mt-2">
+          <SignalSection title="Author Signals" section={authors}>
+            {authors.authors_truncated && <p className={context}>For large teams, only the first nine authors and the last author are looked up.</p>}
+          </SignalSection>
+          <SignalSection title="Citation Network" section={network}>
+            {network.latest_window && <p className={context}>Latest window: {longDate(network.latest_window.start)} to {longDate(network.latest_window.end)}. Previous window: the 12 months before that.</p>}
+          </SignalSection>
+          <SignalSection title="Journal & Publication Metadata" section={journal}>
+            {journal.prior_journal_works != null && <p className={context}>{journal.journal_name}: {count(journal.prior_journal_retractions)} retractions among {count(journal.prior_journal_works)} earlier papers.</p>}
+          </SignalSection>
+        </div>
+      </Card>
       <Report result={result} />
     </article>
   )

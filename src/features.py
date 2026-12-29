@@ -256,6 +256,7 @@ def compute_model_explanations(
             "value": None if missing else float(value), "formatted_value": shown,
             "availability_status": "unavailable" if missing else provenance.get(name, {}).get("status", "retrieved"),
             "source": provenance.get(name, {}).get("source") or meta["source_name"],
+            "description": meta["plain_language"],
             "contribution": round(float(contribution), 4), "abs_contribution": round(abs(float(contribution)), 4),
             "relative_share_pct": round(100 * share, 1), "direction": direction, "explanation": text,
         })
@@ -264,6 +265,8 @@ def compute_model_explanations(
         "method": result["method"],
         "unit": result["unit"],
         "base_value": round(result["base_value"], 4),
+        # Contributions add up from the base value to this output, before calibration.
+        "model_output": round(result["base_value"] + float(vector.sum()), 4),
         "schema_version": SCHEMA_VERSION,
         "factors": factors[:top_k],
         "all_factors": factors,

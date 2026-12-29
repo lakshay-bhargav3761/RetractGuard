@@ -68,7 +68,46 @@ def test_bootstrap_interval_contains_the_estimate_and_is_reproducible(toy_data):
 
 def test_constant_scores_give_a_flat_precision_recall_curve():
     curve = ev.curve_points(np.array([1, 0, 0, 0]), np.full(4, 0.25))["pr"]
-    assert {precision for _, precision in curve} == {0.25}
+    assert {precision for _, precision, _ in curve} == {0.25}
+
+
+def test_curves_carry_the_threshold_behind_each_point(toy_data):
+    y = toy_data[1]
+    p = np.clip(y * 0.3 + np.linspace(0, 0.6, len(y)), 0, 1)
+    curves = ev.curve_points(y, p)
+    for fpr, tpr, cut in curves["roc"]:
+        if cut is not None:
+            assert tpr == pytest.approx(np.mean(p[y == 1] >= cut - 1e-4), abs=0.03) and fpr == pytest.approx(np.mean(p[y == 0] >= cut - 1e-4), abs=0.03)
+    assert all(len(point) == 3 for point in curves["pr"])
+
+
+def test_operating_points_and_histogram_count_every_paper():
+    y, p = np.array([1, 1, 0, 0]), np.array([0.9, 0.2, 0.8, 0.1])
+    points = {t: (tp, fp) for t, tp, fp in ev.operating_points(y, p)}
+    assert points[0.0] == (2, 2) and points[0.5] == (1, 1) and points[0.85] == (1, 0) and points[1.0] == (0, 0)
+    bands = ev.score_histogram(y, p)
+    assert sum(b["retracted"] for b in bands) == 2 and sum(b["not_retracted"] for b in bands) == 2
+
+
+def test_deployment_estimate_matches_bayes_rule():
+    rows = [{"category": "Low", "papers": 80, "retracted": 5}, {"category": "High", "papers": 20, "retracted": 15}]
+    high = ev.deployment_estimates(rows, 0.01)[1]
+    assert high["likelihood_ratio"] == pytest.approx((15 / 20) / (5 / 80), abs=1e-3)
+    assert high["estimated_rate"] == pytest.approx(0.75 * 0.01 / (0.75 * 0.01 + 0.0625 * 0.99), abs=1e-6)
+
+
+def test_small_subgroups_are_listed_without_a_score():
+    y, p = np.array([1, 0] * 15 + [1, 0]), np.linspace(0, 1, 32)
+    rows = ev.subgroup_performance(y, p, np.arange(32), np.array(["big"] * 30 + ["small"] * 2), rounds=50)
+    assert rows[0]["roc_auc"] is not None and rows[1]["roc_auc"] is None
+
+
+def test_stacking_keeps_matched_sets_together_in_its_inner_folds(toy_data):
+    X, y, groups = toy_data
+    keep = np.flatnonzero(groups % 3 > 0)  # an outer training fold: labels are no longer 0..n
+    folds = train.MatchedSetFolds(pd.Series(groups, index=X.index))
+    for fit, valid in folds.split(X.iloc[keep], y[keep]):
+        assert not set(groups[keep][fit]) & set(groups[keep][valid])
 
 
 def test_wilson_interval_known_values():
@@ -111,6 +150,16 @@ def test_explanations_keep_sign_and_mark_missing_values(toy_bundle, toy_data, as
     assert sizes == sorted(sizes, reverse=True)
     missing = next(f for f in out["all_factors"] if f["feature"] == "review_turnaround_days")
     assert missing["availability_status"] == "unavailable"
+
+
+def test_explanation_reports_base_value_and_output_on_one_scale(toy_bundle, toy_data, assembled):
+    row = toy_data[0].iloc[[5]]
+    x = compute_model_explanations(toy_bundle["raw_estimator"], row, row.iloc[0].to_dict(), assembled["provenance"])
+    total = x["base_value"] + sum(f["contribution"] for f in x["all_factors"])
+    assert x["model_output"] == pytest.approx(total, abs=2e-3)
+    p = toy_bundle["raw_estimator"].predict_proba(row)[0, 1]
+    assert x["model_output"] == pytest.approx(np.log(p / (1 - p)), abs=2e-2)
+    assert all(f["description"] for f in x["all_factors"])
 
 
 def test_every_feature_is_documented():
@@ -161,6 +210,26 @@ def test_released_model_beats_guessing_and_scores_missing_values(released):
     assert metrics["headline"]["ci"]["roc_auc"][0] > 0.5
     empty = pd.DataFrame([{c: np.nan for c in FEATURE_COLUMNS}]).astype(float)
     assert 0 < bundle["estimator"].predict_proba(empty)[0, 1] < 1
+
+
+def test_reported_numbers_follow_from_the_saved_predictions(released):
+    """Every test, development and external metric is recomputed from models/predictions.csv."""
+    from src import verify
+    failed = [name for name, passed, _ in verify.check_predictions(released[1]) if not passed]
+    assert failed == []
+
+
+def test_calibration_changes_scores_but_not_their_order(released):
+    model = released[0]["estimator"].calibrated_classifiers_[0]
+    raw = np.linspace(0.02, 0.9, 40)
+    shifted = train.calibrated_scores(released[0]["estimator"], raw)
+    assert (np.diff(shifted) > 0).all() and len(model.calibrators) == 1
+
+
+def test_splits_and_external_sample_are_reported_as_separate(released):
+    data = released[1]["dataset"]
+    assert data["matched_sets_split_across_development_and_test"] == 0
+    assert data["external_overlap"]["dois_in_study"] == 0
 
 
 @pytest.mark.skipif(not os.path.exists(PROCESSED_FEATURES_PATH), reason="study data is not distributed with the repository")

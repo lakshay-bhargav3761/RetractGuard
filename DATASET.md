@@ -2,7 +2,16 @@
 
 Built by `python -m src.dataset_builder`. Every record is real and comes from the sources below. Counts, exclusions, retrieval times and the checksum of the label file are written to [models/dataset_manifest.json](models/dataset_manifest.json).
 
-<!-- RESULTS:dataset -->
+| | Papers | Retracted | Journals | Published |
+|---|---|---|---|---|
+| Development | 1,380 | 345 | | 2012 to 2017 |
+| Test | 620 | 155 | | 2018 |
+| Study total | 2,000 | 500 | 850 | 2012 to 2018 |
+| External sample | 480 | 120 | 433 | 2012 to 2018 |
+
+No external paper is in the study. Of the 480, 99 come from a journal that also occurs in development, and 24 share an author with a development paper.
+
+**Missing values.** Review time is missing for 49% of controls and 37% of retracted papers. Every other signal is at least 99% complete. The gap between the classes appears in every development year, so it is not random. A model given only the pattern of missing values reaches a ROC-AUC of 0.532, and removing review time changes the cross-validated PR-AUC from 0.473 to 0.470.
 
 ## Sources
 

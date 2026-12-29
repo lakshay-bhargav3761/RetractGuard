@@ -12,13 +12,14 @@ Design
   development predictions only.
 """
 
+import hashlib
 import importlib.metadata
 import json
 import logging
 import os
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Tuple
 
 import joblib
 import numpy as np
@@ -53,6 +54,8 @@ SEED = 42
 TEST_YEAR = 2018
 FOLDS = 5
 JOBS = min(4, os.cpu_count() or 1)
+ROUNDS = 1000  # bootstrap resamples behind every reported interval
+PREDICTIONS_PATH = os.path.join(MODELS_DIR, "predictions.csv")
 Splits = List[Tuple[np.ndarray, np.ndarray]]
 
 # From simplest to most complex; ties within one standard error go to the earlier entry.
@@ -100,6 +103,28 @@ def grouped_splits(X: pd.DataFrame, y: np.ndarray, groups: np.ndarray, folds: in
     return list(StratifiedGroupKFold(n_splits=folds, shuffle=True, random_state=SEED).split(X, y, groups))
 
 
+def file_digest(path: str) -> str:
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+class MatchedSetFolds:
+    """
+    Group-aware folds for estimators that split their own training data, such as stacking.
+
+    scikit-learn does not pass groups to those inner splits, so they are looked up by row label.
+    """
+
+    def __init__(self, groups: pd.Series, folds: int = FOLDS):
+        self.groups, self.folds = groups, folds
+
+    def get_n_splits(self, X=None, y=None, groups=None) -> int:
+        return self.folds
+
+    def split(self, X, y, groups=None):
+        return iter(grouped_splits(X, y, self.groups.loc[X.index].to_numpy(), self.folds))
+
+
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
@@ -137,7 +162,7 @@ def compare_imbalance_handling(X, y, splits: Splits) -> Dict[str, Any]:
     return {"rows": rows, "selected": best}
 
 
-def tune_models(X, y, splits: Splits, strategy: str) -> Dict[str, Tuple[Any, Dict[str, Any]]]:
+def tune_models(X, y, splits: Splits, strategy: str, sets: np.ndarray) -> Dict[str, Tuple[Any, Dict[str, Any]]]:
     """Tune each family on the development folds with the chosen imbalance strategy."""
     ratio = float((y == 0).sum() / (y == 1).sum())
     weighted, smote = strategy == "Class weights", strategy == "SMOTE in folds"
@@ -180,7 +205,8 @@ def tune_models(X, y, splits: Splits, strategy: str) -> Dict[str, Tuple[Any, Dic
     members = [(n.lower().replace(" ", "_"), tuned[n][0]) for n in ("Logistic Regression", "Random Forest", "XGBoost")]
     tuned["Voting Ensemble"] = (VotingClassifier(members, voting="soft"), {})
     tuned["Stacking Ensemble"] = (
-        StackingClassifier(members, final_estimator=LogisticRegression(max_iter=1000), cv=5, stack_method="predict_proba"), {})
+        StackingClassifier(members, final_estimator=LogisticRegression(max_iter=1000), stack_method="predict_proba",
+                           cv=MatchedSetFolds(pd.Series(sets, index=X.index))), {})
     return tuned
 
 
@@ -265,6 +291,40 @@ def missingness_shortcut_test(X, y, splits: Splits) -> Dict[str, Any]:
             "prevalence": round(float(y.mean()), 4)}
 
 
+def missingness_audit(dev: pd.DataFrame, model: Any, X, y, splits: Splits, full: Dict[str, float], p: np.ndarray) -> Dict[str, Any]:
+    """Where review time is missing, and whether the model leans on that."""
+    gone = dev.review_turnaround_days.isna()
+
+    def table(column: str, minimum: int = 0) -> List[Dict[str, Any]]:
+        rows = [{"group": str(k), "n": len(part), "missing_pct": round(100 * float(gone[part.index].mean()), 1),
+                 "retracted_pct": round(100 * float(gone[part.index[part.is_retracted == 1]].mean()), 1),
+                 "control_pct": round(100 * float(gone[part.index[part.is_retracted == 0]].mean()), 1)}
+                for k, part in dev.groupby(column) if len(part) >= minimum]
+        return sorted(rows, key=lambda r: r["group"] if column == "publication_year" else -r["n"])
+
+    without = X.copy()
+    without["review_turnaround_days"] = np.nan
+    by_control = [{"group": label, "n": int((dev.match_type == kind).sum()),
+                   "missing_pct": round(100 * float(gone[dev.match_type == kind].mean()), 1)}
+                  for kind, label in (("case", "Retracted papers"), ("journal_year", "Same-journal controls"), ("field_year", "Same-field controls"))]
+    return {
+        "feature": "review_turnaround_days", "by_year": table("publication_year"), "by_field": table("field", 60)[:8], "by_control_type": by_control,
+        "roc_auc_when_available": round(float(roc_auc_score(y[~gone], p[~gone])), 4),
+        "roc_auc_when_missing": round(float(roc_auc_score(y[gone], p[gone])), 4),
+        "cv_with_feature": full, "cv_without_feature": fold_scores(y, out_of_fold(model, without, y, splits), splits),
+    }
+
+
+def control_type_performance(y: np.ndarray, p: np.ndarray, sets: np.ndarray, kinds: np.ndarray) -> List[Dict[str, Any]]:
+    """The same retracted papers against each kind of matched control."""
+    rows = []
+    for kind, label in (("journal_year", "Against controls from the same journal"), ("field_year", "Against controls from the same field")):
+        use = (y == 1) | (kinds == kind)
+        rows.append({"group": label, "n": int(use.sum()), "positives": int(y[use].sum()), "roc_auc": round(float(roc_auc_score(y[use], p[use])), 4),
+                     "ci": ev.cluster_bootstrap(y[use], p[use], sets[use], 0.5, rounds=ROUNDS)["roc_auc"]})
+    return rows
+
+
 def shap_analysis(model: Any, X: pd.DataFrame, background: pd.DataFrame, limit: int = 250) -> Dict[str, Any]:
     sample = X.sample(min(limit, len(X)), random_state=SEED)
     result = compute_shap_matrix(model, sample, background)
@@ -315,7 +375,7 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
 
     # 1. Choices made on development folds only.
     imbalance = compare_imbalance_handling(X, y, splits)
-    models = tune_models(X, y, splits, imbalance["selected"])
+    models = tune_models(X, y, splits, imbalance["selected"], sets)
     oof = {name: out_of_fold(model, X, y, splits) for name, (model, _) in models.items()}
     cv = {name: fold_scores(y, p, splits) for name, p in oof.items()}
     chosen, reason = select_model(cv)
@@ -341,8 +401,8 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
         test_scores[name] = p
         comparison.append({
             "model": name, "kind": "candidate", "selected": name == chosen, **cv[name],
-            **ev.binary_metrics(y_test, p, cut), "ci": ev.cluster_bootstrap(y_test, p, test_sets, cut, rounds=400),
-            "curves": ev.curve_points(y_test, p), "params": params,
+            **ev.binary_metrics(y_test, p, cut), "ci": ev.cluster_bootstrap(y_test, p, test_sets, cut, rounds=ROUNDS),
+            "curves": ev.curve_points(y_test, p), "operating_points": ev.operating_points(y_test, p), "params": params,
         })
         if name == chosen:
             final = fitted
@@ -357,7 +417,8 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
         cut = 0.5 if name == "Majority class" else ev.best_f1_threshold(y, out_of_fold(model, X[columns], y, splits))
         test_scores[name] = p
         comparison.append({"model": name, "kind": "baseline", "selected": False, **scores, **ev.binary_metrics(y_test, p, cut),
-                           "ci": ev.cluster_bootstrap(y_test, p, test_sets, cut, rounds=400), "curves": ev.curve_points(y_test, p)})
+                           "ci": ev.cluster_bootstrap(y_test, p, test_sets, cut, rounds=ROUNDS), "curves": ev.curve_points(y_test, p),
+                           "operating_points": ev.operating_points(y_test, p)})
 
     # 3. Robustness of the selected model.
     p_test, raw_model = test_scores[chosen], final.calibrated_classifiers_[0].estimator
@@ -365,7 +426,7 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
 
     def validation(name: str, note: str, truth, p, groups) -> Dict[str, Any]:
         return {"name": name, "note": note, **ev.binary_metrics(truth, p, threshold),
-                "ci": ev.cluster_bootstrap(truth, p, groups, threshold, rounds=600)}
+                "ci": ev.cluster_bootstrap(truth, p, groups, threshold, rounds=ROUNDS), "calibration": ev.calibration_summary(truth, p)}
 
     journal_groups = dev.source_id.to_numpy()
     p_journal = nested_calibrated_oof(chosen_model, X, y, journal_groups, grouped_splits(X, y, journal_groups), "sigmoid")
@@ -381,6 +442,20 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
         validation("No shared authors", f"Test papers with no author in the development set ({int(overlap.sum())} of {len(test)} removed).", y_test[~overlap], p_test[~overlap], test_sets[~overlap]),
         validation("External sample", "Separately sampled retractions and random, unmatched journal articles.", y_ext, p_ext, ext_groups),
     ]
+    dev_authors, study_authors = author_set(dev), author_set(study)
+    external_overlap = {
+        "papers": len(external), "dois_in_study": int(external.doi.isin(study.doi).sum()),
+        "papers_in_a_development_journal": int(external.source_id.isin(dev.source_id).sum()),
+        "papers_sharing_a_development_author": int(shares_author(external, dev_authors).sum()),
+        "papers_sharing_a_study_author": int(shares_author(external, study_authors).sum()),
+    }
+    period = lambda years: np.where(years <= 2014, "2012 to 2014", np.where(years <= 2016, "2015 to 2016", "2017 to 2018"))  # noqa: E731
+    subgroups = {
+        "external_by_period": ev.subgroup_performance(y_ext, p_ext, ext_groups, period(external.publication_year.to_numpy())),
+        "external_by_field": ev.subgroup_performance(y_ext, p_ext, ext_groups, external.field.fillna("Unknown").to_numpy()),
+        "test_by_field": ev.subgroup_performance(y_test, p_test, test_sets, test.field.fillna("Unknown").to_numpy()),
+        "test_by_control_type": control_type_performance(y_test, p_test, test_sets, test.match_type.to_numpy()),
+    }
     baseline = "Journal retraction rate only"
     comparisons = {
         "versus_journal_baseline": ev.paired_difference(y_test, p_test, test_scores[baseline], test_sets),
@@ -399,6 +474,18 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
     chosen_row = next(r for r in comparison if r["model"] == chosen)
     categories = {"development": ev.category_table(y, oof_cal, limits), "test": ev.category_table(y_test, p_test, limits),
                   "external": ev.category_table(y_ext, p_ext, limits)}
+    if prevalence:
+        flagged = chosen_row["recall"] / (1 - chosen_row["confusion_matrix"]["tn"] / (chosen_row["n"] - chosen_row["positives"]))
+        odds = flagged * population["rate"] / (1 - population["rate"])
+        prevalence["precision_at_threshold"] = {"study": chosen_row["precision"], "estimated": round(odds / (1 + odds), 7)}
+        prevalence["categories"] = ev.deployment_estimates(categories["test"], population["rate"])
+        for row, estimate in zip(categories["test"], prevalence["categories"]):
+            row.update({k: estimate[k] for k in ("likelihood_ratio", "estimated_rate")})
+    # Scores without identifiers, so that anyone can recompute the reported metrics (python -m src.verify).
+    frames = [pd.DataFrame({"split": "development", "group": sets, "retracted": y, chosen: oof_cal}),
+              pd.DataFrame({"split": "test", "group": test_sets, "retracted": y_test, **test_scores}),
+              pd.DataFrame({"split": "external", "group": ext_groups, "retracted": y_ext, chosen: p_ext})]
+    pd.concat(frames).to_csv(PREDICTIONS_PATH, index=False, float_format="%.6f", lineterminator="\n")
     trained_at = datetime.now(timezone.utc).isoformat()
     versions = {p: importlib.metadata.version(p) for p in ("scikit-learn", "xgboost", "lightgbm", "shap", "numpy", "pandas", "imbalanced-learn")}
     context = {
@@ -415,13 +502,19 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
         "calibration_method": "Platt scaling on matched-set out-of-fold predictions",
         "operating_thresholds": limits, "decision_threshold": threshold,
         "category_evidence": categories["test"], "evaluation_context": context,
+        "population_rate": population["rate"] if population else None,
     }
     joblib.dump(bundle, MODEL_ARTIFACT_PATH, compress=3)
 
     with open(HISTORY_PATH, encoding="utf-8") as handle:
         v3 = json.load(handle)
     metrics = {
-        "schema_version": SCHEMA_VERSION, "generated_at": trained_at, "library_versions": versions,
+        "schema_version": SCHEMA_VERSION, "generated_at": trained_at, "library_versions": versions, "model_version": bundle["model_version"],
+        "evaluation_config": {
+            "seed": SEED, "folds": FOLDS, "test_year": TEST_YEAR, "bootstrap_rounds": ROUNDS, "interval": "95% percentile, whole matched sets resampled",
+            "study_sha256": file_digest(PROCESSED_FEATURES_PATH), "external_sha256": file_digest(EXTERNAL_FEATURES_PATH),
+            "predictions_sha256": file_digest(PREDICTIONS_PATH),
+        },
         "target": manifest["target_definition"],
         "dataset": {
             "study": manifest["study"], "external": manifest["external"], "selection_flow": manifest["selection_flow"],
@@ -433,6 +526,10 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
             },
             "near_duplicates_removed": {"development_vs_test": duplicates, "development_vs_external": ext_duplicates},
             "author_overlap": {"test_papers_sharing_an_author": int(overlap.sum()), "test_papers": len(test)},
+            "matched_sets_split_across_development_and_test": len(set(dev.match_set) & set(test.match_set)),
+            "external_overlap": external_overlap,
+            "fields": [{"field": k, "papers": len(part), "retracted": int(part.is_retracted.sum())} for k, part in
+                       sorted(study.groupby("field"), key=lambda kv: -len(kv[1]))],
         },
         "selection": {"model": chosen, "criterion": "Cross-validated PR-AUC, one-standard-error rule", "reason": reason,
                       "imbalance": imbalance},
@@ -442,10 +539,11 @@ def run_training_pipeline(make_figures: bool = True) -> Dict[str, Any]:
             "test": {"Uncalibrated": ev.calibration_summary(y_test, p_test_raw), "Platt scaling": ev.calibration_summary(y_test, p_test)},
             "prevalence_adjustment": prevalence,
         },
-        "categories": {"boundaries": limits, "decision_threshold": threshold, **categories,
+        "categories": {"boundaries": limits, "decision_threshold": threshold, **categories, "score_histogram": ev.score_histogram(y_test, p_test),
                        "rule": "High: at least twice the study's retraction rate. Low: at most 60% of it. Set on out-of-fold development predictions."},
-        "validation": validations,
+        "validation": validations, "subgroups": subgroups,
         "robustness": {"missingness_shortcut": missingness_shortcut_test(X, y, splits),
+                       "missingness_audit": missingness_audit(dev, chosen_model, X, y, splits, cv[chosen], oof[chosen]),
                        "group_ablation": group_ablation(chosen_model, X, y, splits, cv[chosen]["cv_pr_auc"])},
         "explainability": explanations,
         "feature_definitions": [{"feature": c, **FEATURE_METADATA[c]} for c in FEATURE_COLUMNS],

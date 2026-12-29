@@ -40,7 +40,7 @@ export default function PdfReview({ extraction, onConfirm }) {
   }
 
   return (
-    <form onSubmit={submit} noValidate className="mt-12">
+    <form onSubmit={submit} noValidate className="card rise mt-6 p-5 sm:p-6">
       <h2 className="text-lg font-semibold">Check the paper’s details</h2>
       <p className="mt-1 text-sm text-outline">{file.filename}, {file.page_count} {file.page_count === 1 ? 'page' : 'pages'}</p>
       <div className="mt-5"><Notice tone={tone}><p>{message}</p>{extracted?.ocr_note && <p className="mt-1">{extracted.ocr_note}</p>}</Notice></div>
@@ -48,7 +48,7 @@ export default function PdfReview({ extraction, onConfirm }) {
       {candidates.length > 0 && (
         <fieldset className="mt-6">
           <legend className="text-sm font-medium">Possible records</legend>
-          <div className="mt-2 divide-y divide-outline-variant/50 border-y border-outline-variant/50">
+          <div className="mt-2 divide-y divide-line border-y border-line">
             {candidates.map((candidate) => (
               <label key={candidate.doi} className="flex cursor-pointer gap-3 py-3.5 hover:bg-surface-container-low">
                 <input type="radio" name="candidate" className="mt-1 h-4 w-4 accent-primary" checked={form.doi === candidate.doi} onChange={() => setForm(toForm(candidate))} />

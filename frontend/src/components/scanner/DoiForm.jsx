@@ -27,7 +27,8 @@ export default function DoiForm({ busy, onSubmit, clean, isValid }) {
           placeholder="10.1038/s41586-021-03819-2" onChange={(e) => { setValue(e.target.value); setError('') }} />
         <Button type="submit" busy={busy} icon={Search} className="sm:mt-[1.625rem]">Analyse paper</Button>
       </div>
-      <p className="mt-4 flex flex-wrap items-center gap-x-4 text-sm text-outline">
+      <p className="mt-4 text-sm text-outline">Find the DOI on the first page of the paper or on the journal’s website.</p>
+      <p className="mt-2 flex flex-wrap items-center gap-x-4 text-sm text-outline">
         <span>Try an example:</span>
         {EXAMPLES.map((example) => (
           <button key={example.doi} type="button" disabled={busy} onClick={() => { setValue(example.doi); submit(example.doi) }}

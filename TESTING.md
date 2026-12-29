@@ -10,17 +10,31 @@ npm test                                # component tests
 npm run test:e2e                        # browser tests (Edge on Windows, Chromium elsewhere)
 ```
 
-<!-- RESULTS:tests -->
-
 | Suite | Covers |
 |---|---|
 | `tests/test_features_history.py` | DOI and date parsing, point-in-time features, label rules, inclusion criteria, missing values staying missing |
-| `tests/test_ml_pipeline.py` | Group-safe folds, in-fold preprocessing, metrics against hand-worked values, SHAP additivity, released model against its reported scores |
+| `tests/test_ml_pipeline.py` | Group-safe folds, in-fold preprocessing, metrics against hand-worked values, SHAP additivity, cut-offs, prevalence estimates, every reported metric recomputed from saved predictions |
 | `tests/test_api.py` | Response contract, validation, error shape, rate limits, CORS, path traversal, forged reports, uploads, log privacy |
 | `tests/test_retractguard.py` | The original version 3 suite, unchanged |
+| `tests/test_api_client.py` | Timeouts, retries, unreadable answers and total failure of the scholarly services |
 | `tests/test_live.py` | One known and one unknown DOI through the real services |
-| `frontend/tests/unit` | Scanner workflow, validation, errors, PDF review |
-| `frontend/tests/e2e` | Complete workflows, keyboard use, WCAG A and AA checks with axe, layout at 360, 768 and 1280 px |
+| `frontend/tests/unit` | Scanner workflow, validation, errors, upload progress, PDF review, chart tooltips by mouse and keyboard, metric switching, error boundary |
+| `frontend/tests/e2e` | Complete workflows, charts against API values, the cut-off slider, keyboard use, WCAG A and AA checks with axe, layout at 360, 768 and 1280 px |
+
+## Other checks
+
+```bash
+python -m src.verify                    # recompute the reported metrics and check the data rules
+ruff check src backend tests            # lint
+cd frontend && npm run build            # production build
+```
+
+With the study tables present, `src.verify` also runs the saved model again and checks the labels, dates and splits. Without them it uses `models/predictions.csv` only.
+
+## Not covered
+
+- The containers are built and started only in CI.
+- Reading scanned PDFs needs Tesseract. Without it, the app says that no text could be read.
 
 ## Notes
 

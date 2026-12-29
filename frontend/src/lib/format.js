@@ -25,3 +25,16 @@ export function longDate(iso) {
 
 export const dateTime = (iso) =>
   iso ? new Date(iso).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : 'Unavailable'
+
+/** SHAP contributions in probability units read better as points on the 0-100 scale. */
+export const shapUnit = (unit) => (unit === 'probability' ? 'points' : unit)
+export const contribution = (value, unit) => {
+  const shown = unit === 'probability' ? (100 * value).toFixed(1) : Number(value).toFixed(2)
+  return `${value > 0 ? '+' : ''}${shown}`
+}
+/** A tiny probability as "about 7 in 10,000". */
+export const oneIn = (rate) => {
+  if (rate == null) return 'n/a'
+  const base = rate < 0.001 ? 100000 : 10000
+  return `${Math.max(1, Math.round(rate * base)).toLocaleString('en-GB')} in ${base.toLocaleString('en-GB')}`
+}

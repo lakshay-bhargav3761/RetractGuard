@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import Navbar from './components/Navbar'
 import ScannerView from './components/ScannerView'
-import AnalyticsView from './components/AnalyticsView'
-import MethodologyView from './components/MethodologyView'
+import { ErrorBoundary, Skeleton } from './components/ui'
 import { getHealth, getMetrics } from './lib/api'
+
+// Charts and long-form text load only when their page is opened.
+const AnalyticsView = lazy(() => import('./components/AnalyticsView'))
+const MethodologyView = lazy(() => import('./components/MethodologyView'))
 
 const VIEWS = {
   scanner: 'Paper Risk Scanner',
@@ -18,7 +21,7 @@ const viewFromHash = () => {
 export default function App() {
   const [view, setView] = useState(viewFromHash)
   const [health, setHealth] = useState({ state: 'checking' })
-  const [metrics, setMetrics] = useState({ state: 'loading' })
+  const [metrics, setMetrics] = useState({ state: 'idle' })
 
   const checkHealth = useCallback(async () => {
     setHealth((previous) => ({ ...previous, state: 'checking' }))
@@ -41,21 +44,25 @@ export default function App() {
 
   useEffect(() => {
     checkHealth()
-    loadMetrics()
     const onHash = () => {
       setView(viewFromHash())
       window.scrollTo(0, 0)
     }
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
-  }, [checkHealth, loadMetrics])
+  }, [checkHealth])
+
+  // The scanner does not need the evaluation results, so they are fetched on the first visit elsewhere.
+  useEffect(() => {
+    if (view !== 'scanner' && metrics.state === 'idle') loadMetrics()
+  }, [view, metrics.state, loadMetrics])
 
   // The API takes a few seconds to start, so keep trying while it is offline.
   useEffect(() => {
     if (health.state !== 'offline') return undefined
-    const timer = setTimeout(() => { checkHealth(); loadMetrics() }, 5000)
+    const timer = setTimeout(() => { checkHealth(); if (metrics.state === 'error') loadMetrics() }, 5000)
     return () => clearTimeout(timer)
-  }, [health, checkHealth, loadMetrics])
+  }, [health, metrics.state, checkHealth, loadMetrics])
 
   useEffect(() => {
     document.title = `${VIEWS[view]} | RetractGuard`
@@ -68,14 +75,18 @@ export default function App() {
         Skip to content
       </a>
       <Navbar views={VIEWS} active={view} health={health} onRefresh={checkHealth} />
-      <main id="main" tabIndex={-1} className="mx-auto w-full max-w-5xl flex-1 px-4 pb-20 pt-10 outline-none sm:px-6 sm:pt-14">
+      <main id="main" tabIndex={-1} className="mx-auto w-full max-w-6xl flex-1 px-4 pb-20 pt-8 outline-none sm:px-6 sm:pt-12">
         {/* The scanner stays mounted so an analysis survives a look at another page. */}
         <div hidden={view !== 'scanner'}><ScannerView maxUploadMb={health.data?.max_upload_mb ?? 20} /></div>
-        {view === 'analytics' && <AnalyticsView metrics={metrics} onRetry={loadMetrics} />}
-        {view === 'methodology' && <MethodologyView metrics={metrics.data} />}
+        <ErrorBoundary key={view}>
+          <Suspense fallback={<div aria-busy="true"><Skeleton className="h-8 w-64" /><Skeleton className="mt-8 h-80 w-full" /></div>}>
+            {view === 'analytics' && <AnalyticsView metrics={metrics} onRetry={loadMetrics} />}
+            {view === 'methodology' && <MethodologyView metrics={metrics.data} />}
+          </Suspense>
+        </ErrorBoundary>
       </main>
-      <footer className="border-t border-outline-variant/40">
-        <p className="mx-auto max-w-5xl px-4 py-6 text-sm leading-relaxed text-outline sm:px-6">
+      <footer className="border-t border-line">
+        <p className="mx-auto max-w-6xl px-4 py-6 text-sm leading-relaxed text-outline sm:px-6">
           RetractGuard estimates statistical patterns linked to retraction. It does not detect misconduct. Data from
           Retraction Watch, OpenAlex, Crossref and PubMed.
         </p>

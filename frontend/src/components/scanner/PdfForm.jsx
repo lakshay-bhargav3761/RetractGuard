@@ -25,7 +25,7 @@ export default function PdfForm({ busy, disabled, maxMb, onSubmit, onClear }) {
       <input ref={input} type="file" accept=".pdf,application/pdf" className="sr-only" tabIndex={-1} aria-label="PDF file"
         onChange={(event) => { choose(event.target.files?.[0]); event.target.value = '' }} />
       {file ? (
-        <div className="flex items-center gap-3 rounded-lg border border-outline-variant px-4 py-3">
+        <div className="flex items-center gap-3 rounded-lg border border-outline-variant bg-surface px-4 py-3">
           <FileText className="h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium">{file.name}</p>
@@ -41,7 +41,7 @@ export default function PdfForm({ busy, disabled, maxMb, onSubmit, onClear }) {
           onDragOver={(event) => { event.preventDefault(); setDragging(true) }} onDragLeave={() => setDragging(false)}
           onDrop={(event) => { event.preventDefault(); setDragging(false); choose(event.dataTransfer.files?.[0]) }}
           className={`flex w-full flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-9 text-sm transition-colors ${
-            dragging ? 'border-primary bg-surface-container' : 'border-outline-variant hover:border-outline'}`}>
+            dragging ? 'border-primary bg-surface-container' : 'border-outline-variant bg-surface hover:border-outline'}`}>
           <FileUp className="mb-2 h-6 w-6 text-primary" aria-hidden="true" />
           <span className="font-medium text-on-surface">Choose a PDF or drop it here</span>
           <span className="text-outline">One paper, up to {maxMb} MB</span>

@@ -3,7 +3,7 @@
 @tailwind utilities;
 
 @layer base {
-  html { color-scheme: dark; }
+  html { color-scheme: dark; scroll-behavior: smooth; }
   body {
     @apply m-0 bg-surface font-sans text-on-surface antialiased;
   }
@@ -16,6 +16,19 @@
   ::selection { background: theme('colors.secondary-container'); }
 }
 
+@layer components {
+  .card { @apply rounded-xl border border-line bg-card shadow-card; }
+  .prose-text { @apply max-w-prose text-sm leading-relaxed text-on-surface-variant; }
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+}
+
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+.rise { animation: rise 0.35s ease-out; }
+@keyframes gauge { from { stroke-dashoffset: var(--gauge-length); } }
+.gauge-arc { animation: gauge 0.9s cubic-bezier(0.2, 0.7, 0.2, 1); }
+
 @media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }

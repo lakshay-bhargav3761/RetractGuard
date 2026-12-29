@@ -171,16 +171,18 @@ def generate_analysis_pdf_report(analysis_result: Dict[str, Any]) -> bytes:
 
     factors = shap.get("factors") or []
     if factors:
+        # Probability units read better as points on the 0-100 scale, as in the interface.
+        scale, unit, digits = (100, "points before calibration", 1) if shap.get("unit") == "probability" else (1, _text(shap.get("unit"), "model units"), 3)
         largest = max(abs(float(f.get("contribution") or 0)) for f in factors)
         rows = [[Paragraph(h, SMALL) for h in ("Signal", "Value", "Lowered / raised", "Contribution")]]
         for f in factors:
             value = float(f.get("contribution") or 0)
             rows.append([Paragraph(_text(f.get("label")), BODY), Paragraph(_text(f.get("formatted_value")), BODY),
-                         ContributionBar(value, largest), Paragraph(f"{value:+.3f}", BODY)])
+                         ContributionBar(value, largest), Paragraph(f"{scale * value:+.{digits}f}", BODY)])
         story += [KeepTogether([
             Paragraph("What influenced this assessment", HEAD), Paragraph(_text(shap.get("summary"), ""), BODY), Spacer(1, 1.5 * mm),
             _table(rows, [62 * mm, 32 * mm, 44 * mm, WIDTH - 138 * mm], header=True), Spacer(1, 1.5 * mm),
-            Paragraph(f"{_text(shap.get('method'))}, in {_text(shap.get('unit'), 'model units')}. {_text(shap.get('caveat'), '')}", SMALL),
+            Paragraph(f"{_text(shap.get('method'))}, in {unit}. {_text(shap.get('caveat'), '')}", SMALL),
         ])]
 
     for key, name in (("author_signals", "Author Signals"), ("citation_network", "Citation Network"),
@@ -200,7 +202,7 @@ def generate_analysis_pdf_report(analysis_result: Dict[str, Any]) -> bytes:
     story.append(KeepTogether([Paragraph("Model and evaluation", HEAD), _facts(model)]))
 
     limitations = (
-        "The model learned from papers published between 2012 and 2018, scored 24 months after publication, and predicts "
+        "The model learned from papers published between 2012 and 2017, scored 24 months after publication, and predicts "
         "retraction in the following 36 months. It is less reliable outside that setting.",
         "It sees metadata only. It does not read the paper, check its data or images, or judge its conclusions.",
         "Unavailable signals are filled with typical values, which makes a score less specific to the paper.",

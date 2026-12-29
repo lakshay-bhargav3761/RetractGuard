@@ -32,8 +32,23 @@ export const predictDoi = (doi, signal) => postJson('/predict', { doi }, signal)
 export const analyseDocument = (body, signal) => postJson('/analyze-document', body, signal).then((r) => r.json())
 export const downloadReport = (analysis) => postJson('/report', { analysis }).then((r) => r.blob())
 
-export function uploadPdf(file, signal) {
-  const form = new FormData()
-  form.append('file', file)
-  return request('/upload', { method: 'POST', body: form, signal }).then((r) => r.json())
+/** XMLHttpRequest, because fetch cannot report how much of a file has been sent. */
+export function uploadPdf(file, signal, onProgress) {
+  return new Promise((resolve, reject) => {
+    const form = new FormData()
+    form.append('file', file)
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api/upload')
+    xhr.upload.onprogress = (event) => event.lengthComputable && onProgress?.(event.loaded / event.total)
+    xhr.onerror = () => reject(new ApiError('The RetractGuard server could not be reached. Check that it is running, then try again.', { code: 'offline' }))
+    xhr.onabort = () => reject(new DOMException('Upload cancelled', 'AbortError'))
+    xhr.onload = () => {
+      let payload = null
+      try { payload = JSON.parse(xhr.responseText) } catch { /* handled below */ }
+      if (xhr.status >= 200 && xhr.status < 300 && payload) return resolve(payload)
+      return reject(new ApiError(payload?.error || `The upload failed (HTTP ${xhr.status}).`, { code: payload?.code, status: xhr.status, requestId: payload?.request_id, payload }))
+    }
+    signal?.addEventListener('abort', () => xhr.abort())
+    xhr.send(form)
+  })
 }

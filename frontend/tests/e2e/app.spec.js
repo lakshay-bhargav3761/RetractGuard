@@ -52,7 +52,7 @@ test('an analysis survives a visit to another page, and tabs work by keyboard', 
   await expect(title).toBeVisible()
   await page.getByRole('link', { name: 'Model Analytics' }).click()
   await page.getByRole('tab', { name: 'Models' }).focus()
-  for (const name of ['Calibration', 'Validation', 'Explainability', 'Data']) {
+  for (const name of ['Curves and cut-off', 'Calibration and risk', 'Validation', 'Explainability', 'Data']) {
     await page.keyboard.press('ArrowRight')
     await expect(page.getByRole('tab', { name })).toHaveAttribute('aria-selected', 'true')
   }
@@ -64,9 +64,35 @@ test('analytics shows the numbers the API returns', async ({ page, request }) =>
   const metrics = await (await request.get('/api/metrics')).json()
   await page.goto('/#analytics')
   await expect(page.getByRole('heading', { name: 'Model Analytics' })).toBeVisible()
-  const row = page.getByRole('row', { name: new RegExp(`${metrics.selection.model} selected`) })
-  await expect(row).toContainText(metrics.headline.roc_auc.toFixed(2))
-  await expect(row).toContainText(metrics.headline.pr_auc.toFixed(2))
+  const row = page.getByRole('button', { name: new RegExp(`^${metrics.selection.model} selected`) })
+  await expect(row).toContainText(metrics.headline.roc_auc.toFixed(3))
+  await expect(row).toContainText(metrics.headline.pr_auc.toFixed(3))
+  await page.getByRole('button', { name: /^Show table\s+for Model comparison/ }).click()
+  for (const model of metrics.model_comparison) await expect(page.getByRole('row', { name: new RegExp(`^${model.model}`) })).toContainText(model.brier_score.toFixed(3))
+})
+
+test('charts answer to hovering, and the cut-off updates the confusion matrix', async ({ page, request }) => {
+  const metrics = await (await request.get('/api/metrics')).json()
+  await page.goto('/#analytics')
+  await page.getByRole('button', { name: /^XGBoost/ }).hover()
+  await page.getByRole('button', { name: /^XGBoost/ }).click()
+  await expect(page.getByRole('heading', { name: 'XGBoost in detail' })).toBeVisible()
+  await page.getByRole('button', { name: 'See its curves' }).click()
+  await page.getByLabel('Model', { exact: true }).selectOption(metrics.selection.model)
+
+  await page.getByRole('img', { name: /^ROC curve/ }).hover()
+  await expect(page.getByRole('tooltip')).toContainText('False positive rate')
+  await expect(page.getByRole('tooltip')).toContainText('Cut-off')
+
+  const matrix = metrics.headline.confusion_matrix
+  const flagged = (tp, fp) => page.getByText(`${tp + fp} of ${metrics.headline.n}`, { exact: true })
+  await expect(flagged(matrix.tp, matrix.fp)).toBeVisible()
+  await page.getByRole('slider').fill('0.4')
+  const [, tp, fp] = metrics.headline.operating_points[40]
+  await expect(flagged(tp, fp)).toBeVisible()
+  await expect(page.getByRole('cell', { name: `${tp} correctly flagged` })).toBeVisible()
+  await page.getByRole('button', { name: /^Reset to/ }).click()
+  await expect(page.getByRole('cell', { name: `${matrix.tp} correctly flagged` })).toBeVisible()
 })
 
 for (const width of [360, 768, 1280]) {
@@ -85,7 +111,7 @@ for (const width of [360, 768, 1280]) {
     await expect(page.getByRole('button', { name: 'Download PDF report' })).toBeVisible()
     await check('results')
     await page.goto('/#analytics')
-    for (const name of ['Models', 'Calibration', 'Validation', 'Explainability', 'Data']) {
+    for (const name of ['Models', 'Curves and cut-off', 'Calibration and risk', 'Validation', 'Explainability', 'Data']) {
       await page.getByRole('tab', { name }).click()
       await check(name)
     }

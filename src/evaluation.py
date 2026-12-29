@@ -40,7 +40,7 @@ def cluster_bootstrap(
     rng = np.random.default_rng(seed)
     labels, inverse = np.unique(groups, return_inverse=True)
     members = [np.flatnonzero(inverse == g) for g in range(len(labels))]
-    draws: Dict[str, List[float]] = {k: [] for k in ("roc_auc", "pr_auc", "brier_score", "precision", "recall", "f1", "mcc")}
+    draws: Dict[str, List[float]] = {k: [] for k in ("roc_auc", "pr_auc", "brier_score", "precision", "recall", "f1", "mcc", "accuracy")}
     for _ in range(rounds):
         idx = np.concatenate([members[g] for g in rng.integers(0, len(labels), len(labels))])
         yb, pb = y[idx], p[idx]
@@ -54,6 +54,7 @@ def cluster_bootstrap(
         draws["brier_score"].append(np.mean((pb - yb) ** 2))
         draws["precision"].append(tp / (tp + fp) if tp + fp else 0.0)
         draws["recall"].append(tp / (tp + fn))
+        draws["accuracy"].append((tp + tn) / len(yb))
         draws["f1"].append(2 * tp / (2 * tp + fp + fn))
         scale = np.sqrt(float((tp + fp) * (tp + fn) * (tn + fp) * (tn + fn)))
         draws["mcc"].append((tp * tn - fp * fn) / scale if scale else 0.0)
@@ -153,14 +154,69 @@ def calibration_summary(y: np.ndarray, p: np.ndarray, bins: int = 8) -> Dict[str
     }
 
 
-def _thin(x: np.ndarray, y: np.ndarray, limit: int = 120) -> List[List[float]]:
+def _thin(x: np.ndarray, y: np.ndarray, thresholds: np.ndarray, limit: int = 120) -> List[List[Optional[float]]]:
     keep = np.unique(np.linspace(0, len(x) - 1, min(limit, len(x))).astype(int))
-    return [[round(float(x[i]), 4), round(float(y[i]), 4)] for i in keep]
+    return [[round(float(x[i]), 4), round(float(y[i]), 4),
+             round(float(thresholds[i]), 4) if np.isfinite(thresholds[i]) else None] for i in keep]
 
 
-def curve_points(y: np.ndarray, p: np.ndarray) -> Dict[str, List[List[float]]]:
-    """ROC as [fpr, tpr] and PR as [recall, precision], thinned for the browser."""
-    fpr, tpr, _ = roc_curve(y, p)
-    precision, recall, _ = precision_recall_curve(y, p)
+def curve_points(y: np.ndarray, p: np.ndarray) -> Dict[str, List[List[Optional[float]]]]:
+    """
+    ROC as [fpr, tpr, threshold] and PR as [recall, precision, threshold], thinned for the
+    browser. The threshold is None at the end of a curve where nothing is flagged.
+    """
+    fpr, tpr, roc_cuts = roc_curve(y, p)
+    precision, recall, pr_cuts = precision_recall_curve(y, p)
     precision[-1] = precision[-2]  # scikit-learn's closing point (recall 0, precision 1) is not an observation
-    return {"roc": _thin(fpr, tpr), "pr": _thin(recall[::-1], precision[::-1])}
+    pr_cuts = np.append(pr_cuts, np.inf)
+    return {"roc": _thin(fpr, tpr, roc_cuts), "pr": _thin(recall[::-1], precision[::-1], pr_cuts[::-1])}
+
+
+def operating_points(y: np.ndarray, p: np.ndarray) -> List[List[float]]:
+    """[threshold, true positives, false positives] at every whole-percent threshold."""
+    return [[round(t / 100, 2), int(np.sum((p >= t / 100) & (y == 1))), int(np.sum((p >= t / 100) & (y == 0)))]
+            for t in range(101)]
+
+
+def score_histogram(y: np.ndarray, p: np.ndarray, width: int = 5) -> List[Dict[str, int]]:
+    """Papers per class in equal bands of the 0-100 score, up to the highest occupied band."""
+    band = np.minimum(np.round(p * 100, 1) // width, 100 // width - 1).astype(int)
+    return [{"from": b * width, "to": (b + 1) * width, "retracted": int(np.sum((band == b) & (y == 1))),
+             "not_retracted": int(np.sum((band == b) & (y == 0)))} for b in range(int(band.max()) + 1)]
+
+
+def subgroup_performance(
+    y: np.ndarray, p: np.ndarray, groups: np.ndarray, labels: np.ndarray, min_class: int = 10, rounds: int = 500
+) -> List[Dict[str, Any]]:
+    """Ranking performance per subgroup. Subgroups with too few papers of either class are listed without one."""
+    rows = []
+    for label in sorted(set(labels)):
+        inside = labels == label
+        n, positives = int(inside.sum()), int(y[inside].sum())
+        row: Dict[str, Any] = {"group": str(label), "n": n, "positives": positives, "roc_auc": None, "ci": None}
+        if min(positives, n - positives) >= min_class:
+            row["roc_auc"] = round(float(roc_auc_score(y[inside], p[inside])), 4)
+            row["ci"] = cluster_bootstrap(y[inside], p[inside], groups[inside], 0.5, rounds=rounds)["roc_auc"]
+        rows.append(row)
+    return rows
+
+
+def deployment_estimates(categories: List[Dict[str, Any]], population_rate: float) -> List[Dict[str, Any]]:
+    """
+    What each category would mean at a realistic retraction rate.
+
+    The likelihood ratio, P(category | retracted) / P(category | not retracted), does not depend
+    on how many retracted papers the study contains. It is only transportable if study papers
+    resemble the wider literature within each class, which matching does not guarantee.
+    """
+    positives = sum(c["retracted"] for c in categories)
+    negatives = sum(c["papers"] - c["retracted"] for c in categories)
+    odds, rows = population_rate / (1 - population_rate), []
+    for c in categories:
+        false = c["papers"] - c["retracted"]
+        ratio = (c["retracted"] / positives) / (false / negatives) if false else None
+        rows.append({
+            "category": c["category"], "likelihood_ratio": round(ratio, 3) if ratio is not None else None,
+            "estimated_rate": round(ratio * odds / (1 + ratio * odds), 7) if ratio is not None else None,
+        })
+    return rows

@@ -57,7 +57,8 @@ Serve `frontend/dist` from any web server and proxy `/api` to port 5000. [fronte
 python -m src.download_labels --replace   # optional: newer labels
 python -m src.dataset_builder --wait-for-budget
 python -m src.train
+python -m src.verify
 python -m pytest
 ```
 
-Commit the model, metrics, manifest and figures together. A test fails if they do not belong to the same run. To roll back, check out the earlier commit of `models/`. A change to feature names, order or meaning needs a new `SCHEMA_VERSION`.
+Commit the model, metrics, predictions, manifest and figures together. A test fails if they do not belong to the same run. To roll back, check out the earlier commit of `models/`. A change to feature names, order or meaning needs a new `SCHEMA_VERSION`.

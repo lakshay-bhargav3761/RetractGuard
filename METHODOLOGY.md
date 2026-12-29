@@ -13,7 +13,7 @@ flowchart LR
   A[Sample retracted papers] --> B[Match controls] --> C[Compute 14 signals at month 24]
   C --> D{Publication year}
   D -->|2012 to 2017| E[Development: tune, select, calibrate]
-  D -->|2018| F[Test: scored once]
+  D -->|2018| F[Test: later papers]
   E --> F
   E --> G[External sample]
 ```
@@ -39,8 +39,14 @@ Logistic regression, decision tree, random forest, XGBoost, LightGBM, soft votin
 
 - Median imputation, log scaling, standardisation and SMOTE sit inside the pipeline and are refitted in every fold.
 - No correction, class weights and SMOTE are compared on the same folds. The simplest option within one standard error of the best is used for every model.
-- **Selection rule, fixed before the test set was scored:** the simplest model whose cross-validated PR-AUC is within one standard error of the best.
+- **Selection rule:** the simplest model whose cross-validated PR-AUC is within one standard error of the best.
 - PR-AUC is the criterion because retracted papers are the minority and the class of interest. Accuracy rewards never flagging anything.
+- Tuning and scoring share the same folds, so the cross-validated scores of tuned models are slightly optimistic. The test set does not have this problem.
+- The stacking ensemble's inner folds also keep matched sets together. Before version 4.1 they did not. The fix changed its cross-validated PR-AUC from 0.4855 to 0.4864 and left the selection as it was.
+
+## Test set disclosure
+
+While the dataset was still being collected, a rehearsal run on incomplete features scored the test and external sets. The rule for handling class imbalance was changed to the one-standard-error rule after that run. The model, its settings, the cut-off and the category boundaries were always derived from development papers, but the results are not from a fully blind test. A blind estimate needs new papers, for example those published in 2019, once their 60 months are covered by a complete label file.
 
 ## Calibration, threshold and categories
 
@@ -55,11 +61,21 @@ These are four separate things:
 
 Each category is reported with its paper count, observed rate and 95% Wilson interval, including on the test and external sets.
 
-**Prevalence.** Scores are calibrated to a study in which about a quarter of papers were retracted. [`adjust_for_prevalence`](src/evaluation.py) rescales the odds to an estimated rate among comparable articles. This is approximate, because it assumes that study papers resemble the wider literature within each class.
+**Prevalence.** Scores are calibrated to a study in which about a quarter of papers were retracted. [`adjust_for_prevalence`](src/evaluation.py) rescales the odds to an estimated rate among comparable articles. The rate is 3,480 retractions among 14,007,313 comparable articles, or 0.025%. This is approximate, because it assumes that study papers resemble the wider literature within each class. Matching breaks that assumption in part.
+
+| Category | Test rate | Likelihood ratio | Estimated rate outside the study |
+|---|---|---|---|
+| Low | 9% | 0.31 | 8 in 100,000 |
+| Moderate | 30% | 1.29 | 32 in 100,000 |
+| High | 48% | 2.81 | 70 in 100,000 |
+
+RetractGuard does not claim calibrated real-world probabilities. That would need an unmatched sample drawn at the true rate, with hundreds of thousands of papers.
 
 ## Uncertainty
 
 Intervals are 95% percentile bootstrap intervals that resample whole matched sets (or journals), because matched papers are not independent. Differences between models use the same resamples for both.
+
+All intervals use 1,000 resamples and a fixed seed. Precision, recall and F1 intervals keep the cut-off fixed.
 
 ## Leakage checks
 
@@ -68,9 +84,24 @@ Intervals are 95% percentile bootstrap intervals that resample whole matched set
 - Unit tests that place citations, notices and papers just after the cut-off and require them to be ignored
 - An integrity test that every retraction in the data falls inside its prediction window
 
+### Audit of each signal
+
+| Signal | Can its value at month 24 be recovered? | What remains |
+|---|---|---|
+| Citations: total, latest 12 months, previous 12, change | Yes, from the dates of citing papers | Citing papers added to OpenAlex later carry their original date |
+| Author output: maximum, average | By calendar year | OpenAlex merges and splits author profiles over time, possibly also after a retraction |
+| Earlier retractions by the authors | Yes, from dated notices | Depends on author matching, as above |
+| Co-author connectedness and clustering | By publication date of earlier papers | Author matching, as above |
+| Self-citation share, number of authors | Fixed at publication | Reference lists can be corrected |
+| Journal's earlier retraction rate | Yes, from dated notices and earlier output | Journals are matched by name |
+| Review time | Fixed at publication | Missing more often for papers that were not retracted |
+| Open access at publication | No, only today's status exists | Bronze access is excluded. The signal has almost no effect on the model |
+
+Removing the remaining risk needs dated OpenAlex snapshots. They would show each record as it stood at month 24.
+
 ## Explanations
 
-SHAP values are computed on the uncalibrated model, in log-odds where the model allows it: `TreeExplainer` for tree models, `LinearExplainer` for logistic regression and a permutation explainer for ensembles. Contributions are signed and add up to the model output. The interface shows whether each value was available and states that contributions are not causes.
+SHAP values are computed on the uncalibrated model. For the released random forest they are in probability units, shown as points on the 0 to 100 scale. They start from the average model output and add up to the output for the paper, which calibration then turns into the score. Other models use log-odds where possible: `TreeExplainer` for tree models, `LinearExplainer` for logistic regression and a permutation explainer for ensembles. Contributions are signed and add up to the model output. The interface shows whether each value was available and states that contributions are not causes.
 
 ## Reproducing
 
@@ -78,6 +109,7 @@ SHAP values are computed on the uncalibrated model, in log-odds where the model 
 python -m src.download_labels
 python -m src.dataset_builder --wait-for-budget
 python -m src.train
+python -m src.verify
 ```
 
 Seeds are fixed. Exact numbers can still change, because the source databases are updated and random journal samples are drawn again when the cache is empty. The manifest records what was used.

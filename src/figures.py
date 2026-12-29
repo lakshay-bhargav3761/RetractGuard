@@ -36,7 +36,7 @@ def _label(name: str) -> str:
 
 def _class_distribution(study, external):
     fig, ax = plt.subplots(figsize=(6.5, 3))
-    for i, (name, df) in enumerate((("Study", study), ("External", external))):
+    for i, df in enumerate((study, external)):
         pos, neg = int(df.is_retracted.sum()), int((df.is_retracted == 0).sum())
         ax.barh(i, neg, color=CONTROL, label="Not retracted" if i == 0 else None)
         ax.barh(i, pos, left=neg, color=RETRACTED, label="Retracted" if i == 0 else None)

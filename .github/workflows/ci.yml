@@ -12,7 +12,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip, cache-dependency-path: "requirements*.txt" }
       - run: pip install -r requirements-dev.txt
+      - run: ruff check src backend tests
       - run: python -m pytest -q
+      - name: Recompute every reported metric from the saved predictions
+        run: python -m src.verify
 
   frontend:
     runs-on: ubuntu-latest
@@ -26,6 +29,8 @@ jobs:
       - run: npm ci
         working-directory: frontend
       - run: npm test
+        working-directory: frontend
+      - run: npm run build
         working-directory: frontend
       - run: npx playwright install --with-deps chromium
         working-directory: frontend

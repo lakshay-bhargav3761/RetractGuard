@@ -335,7 +335,7 @@ def observation_context(pub_date: Optional[date], today: Optional[date] = None) 
             "closed, so this is a retrospective score, not a forecast."
         )
     if not validated_years:
-        note += f" The model was trained on papers from {MIN_PUBLICATION_YEAR} to {MAX_PUBLICATION_YEAR}."
+        note += f" The model was trained and tested on papers from {MIN_PUBLICATION_YEAR} to {MAX_PUBLICATION_YEAR}."
     return {
         "publication_date": pub_date.isoformat(),
         "observation_date": min(landmark, today).isoformat(),

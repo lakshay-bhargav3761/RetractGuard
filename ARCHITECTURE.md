@@ -37,6 +37,7 @@ flowchart LR
 | `src/historical_features.py` | The 14 features as of an observation date, for one paper or thousands |
 | `src/dataset_builder.py` | Cohort selection, matching, labels, manifest |
 | `src/train.py`, `src/evaluation.py`, `src/figures.py` | Tuning, selection, calibration, metrics, figures |
+| `src/verify.py` | Recomputes the reported metrics from saved predictions and checks the data rules |
 | `src/data_pipeline.py` | Live retrieval, metadata and provenance for one DOI |
 | `src/features.py` | Feature frame, SHAP values, plain-language explanations |
 | `src/inference.py` | Loads the model bundle and builds the analysis payload |
